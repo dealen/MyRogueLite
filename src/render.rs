@@ -95,13 +95,21 @@ fn draw_map(canvas: &mut Canvas, map: &Map) {
 
 fn draw_entities(canvas: &mut Canvas, game: &Game) {
     let gold = gold_sprite();
+    let gold_dim = gold_sprite_dim();
     let monster = monster_sprite();
     let player_stand = player_sprite();
-    let player_step = player_sprite_step();
+    let player_walk_a = player_walk_a();
+    let player_walk_b = player_walk_b();
 
     for item in &game.items {
         if item.alive {
-            blit_centered(canvas, &gold, item.x, item.y, 0, 0, None);
+            // Twinkle: alternate the sparkle pixel twice a second.
+            let sprite = if (item.anim_time % 1.0) < 0.5 {
+                &gold
+            } else {
+                &gold_dim
+            };
+            blit_centered(canvas, sprite, item.x, item.y, 0, 0, None);
         }
     }
     for m in &game.monsters {
@@ -122,17 +130,26 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
                 oy = (dy / len * lunge).round() as i32;
             }
         }
+        // Hop while moving.
+        if m.moving && (m.walk_phase % 2.0) >= 1.0 {
+            oy -= 1;
+        }
         blit_centered(canvas, &monster, m.x, m.y, ox, oy, tint);
     }
     if game.player.alive {
         let p = &game.player;
         let tint = if p.flash > 0.0 { Some(FLASH) } else { None };
-        // Two-frame walk cycle; the passing frame bobs up one pixel.
-        let step = p.moving && (p.walk_phase % 2.0) >= 1.0;
-        let (sprite, bob) = if step {
-            (&player_step, -1)
+        let (sprite, bob) = if p.moving {
+            // Two-frame walk cycle; the passing frame bobs up one pixel.
+            if (p.walk_phase % 2.0) < 1.0 {
+                (&player_walk_a, 0)
+            } else {
+                (&player_walk_b, -1)
+            }
         } else {
-            (&player_stand, 0)
+            // Idle: gentle breathing bob on a slow cycle.
+            let breathe = if (p.anim_time % 1.6) < 0.8 { 0 } else { -1 };
+            (&player_stand, breathe)
         };
         blit_centered(canvas, sprite, p.x, p.y, 0, bob, tint);
         draw_sword_swing(canvas, p);
@@ -410,9 +427,8 @@ mod tests {
 
         for frame in 0..120 {
             // Hold "move right" for the first second, then idle.
-            if frame < 60 {
-                game.input.move_right = true;
-            }
+            game.input
+                .hold_for_test(false, false, false, frame < 60);
             game.update(crate::FRAME_TIME);
             game.input.end_frame();
             terminal.draw(|f| render(f, &mut game)).unwrap();
@@ -540,6 +556,24 @@ mod tests {
     fn no_sword_pixels_when_idle() {
         let game = Game::new();
         assert!(blade_pixels(&game).is_empty());
+    }
+
+    #[test]
+    fn walk_frames_differ_clearly() {
+        let a = player_walk_a();
+        let b = player_walk_b();
+        let mut diff = 0;
+        for y in 0..a.h {
+            for x in 0..a.w {
+                if a.get(x, y) != b.get(x, y) {
+                    diff += 1;
+                }
+            }
+        }
+        assert!(
+            diff >= 4,
+            "walk frames should differ in several pixels, got {diff}"
+        );
     }
 
     /// Prints the sword swing at five points in the arc so the animation

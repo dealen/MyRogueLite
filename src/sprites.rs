@@ -57,7 +57,7 @@ const PLAYER_PALETTE: [(char, Rgb); 4] = [
 
 /// The player: a little knight. 4x5 pixels, legs overlap the tile below
 /// slightly so he looks like he is standing on the ground.
-/// This is the standing / legs-apart frame of the walk cycle.
+/// This is the idle / standing frame.
 pub fn player_sprite() -> Sprite {
     Sprite::from_art(
         &[
@@ -71,9 +71,23 @@ pub fn player_sprite() -> Sprite {
     )
 }
 
+/// Contact frame of the walk cycle: legs in a wide stride.
+pub fn player_walk_a() -> Sprite {
+    Sprite::from_art(
+        &[
+            ".hh.",
+            ".ff.",
+            "bbbb",
+            ".bb.",
+            "l..l",
+        ],
+        &PLAYER_PALETTE,
+    )
+}
+
 /// Passing frame of the walk cycle: legs together. Rendered one pixel
-/// higher than the standing frame to create a walking bob.
-pub fn player_sprite_step() -> Sprite {
+/// higher than the contact frame to create a walking bob.
+pub fn player_walk_b() -> Sprite {
     Sprite::from_art(
         &[
             ".hh.",
@@ -115,5 +129,19 @@ pub fn gold_sprite() -> Sprite {
             ('y', GOLD),
             ('w', GOLD_SPARKLE),
         ],
+    )
+}
+
+/// Gold pile without the sparkle: the alternate frame of the twinkle
+/// animation.
+pub fn gold_sprite_dim() -> Sprite {
+    Sprite::from_art(
+        &[
+            "....",
+            ".yy.",
+            "yyyy",
+            ".yy.",
+        ],
+        &[('y', GOLD)],
     )
 }

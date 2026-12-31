@@ -91,9 +91,14 @@ impl Game {
 
         self.player.flash = (self.player.flash - dt_secs).max(0.0);
         self.player.attack_anim = (self.player.attack_anim - dt_secs).max(0.0);
+        self.player.anim_time += dt_secs;
         for m in &mut self.monsters {
             m.flash = (m.flash - dt_secs).max(0.0);
             m.attack_anim = (m.attack_anim - dt_secs).max(0.0);
+            m.anim_time += dt_secs;
+        }
+        for item in &mut self.items {
+            item.anim_time += dt_secs;
         }
     }
 
@@ -112,16 +117,16 @@ impl Game {
         let mut dx = 0.0;
         let mut dy = 0.0;
 
-        if self.input.move_up {
+        if self.input.move_up() {
             dy -= 1.0;
         }
-        if self.input.move_down {
+        if self.input.move_down() {
             dy += 1.0;
         }
-        if self.input.move_left {
+        if self.input.move_left() {
             dx -= 1.0;
         }
-        if self.input.move_right {
+        if self.input.move_right() {
             dx += 1.0;
         }
 
@@ -166,6 +171,7 @@ impl Game {
 
         let player_x = self.player.x;
         let player_y = self.player.y;
+        let (swing_x, swing_y) = (self.player.swing_x, self.player.swing_y);
         let mut hit_any = false;
         let mut killed = false;
 
@@ -173,18 +179,27 @@ impl Game {
             if !monster.alive {
                 continue;
             }
-            let dx = player_x - monster.x;
-            let dy = player_y - monster.y;
-            if (dx * dx + dy * dy).sqrt() <= PLAYER_ATTACK_RANGE {
-                monster.hp = monster.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
-                monster.aggro = true;
-                monster.flash = HIT_FLASH_TIME;
-                hit_any = true;
-
-                if monster.hp == 0 {
-                    monster.alive = false;
-                    killed = true;
+            let dx = monster.x - player_x;
+            let dy = monster.y - player_y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > PLAYER_ATTACK_RANGE {
+                continue;
+            }
+            // Directional cone: only hit monsters inside the swing arc.
+            if dist > 0.001 {
+                let dot = (dx * swing_x + dy * swing_y) / dist;
+                if dot < PLAYER_ATTACK_CONE_DOT {
+                    continue;
                 }
+            }
+            monster.hp = monster.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
+            monster.aggro = true;
+            monster.flash = HIT_FLASH_TIME;
+            hit_any = true;
+
+            if monster.hp == 0 {
+                monster.alive = false;
+                killed = true;
             }
         }
 
@@ -215,7 +230,9 @@ impl Game {
                 monster.aggro = true;
             }
 
+            monster.moving = false;
             if !monster.aggro {
+                monster.walk_phase = 0.0;
                 continue;
             }
 
@@ -225,13 +242,22 @@ impl Game {
 
             if dist > MONSTER_ATTACK_RANGE {
                 if dist > 0.0 {
+                    let (ox, oy) = (monster.x, monster.y);
                     let speed = MONSTER_SPEED * dt;
                     monster.try_move(dx / dist * speed, dy / dist * speed, &self.map);
+                    monster.moving =
+                        (monster.x - ox).abs() > 1e-9 || (monster.y - oy).abs() > 1e-9;
                 }
             } else if monster.attack_cooldown <= 0.0 {
                 monster.attack_cooldown = MONSTER_ATTACK_COOLDOWN;
                 monster.attack_anim = MONSTER_LUNGE_TIME;
                 player_damaged = true;
+            }
+
+            if monster.moving {
+                monster.walk_phase += dt * WALK_PHASE_RATE;
+            } else {
+                monster.walk_phase = 0.0;
             }
         }
 
@@ -340,6 +366,8 @@ mod tests {
     fn attack_damages_adjacent_monster() {
         let mut game = Game::new();
         game.monsters.clear();
+        game.player.facing_x = 1.0;
+        game.player.facing_y = 0.0;
         game.monsters
             .push(Entity::monster(game.player.x + 1.0, game.player.y));
 
@@ -349,6 +377,31 @@ mod tests {
         assert_eq!(game.monsters[0].hp, 50 - PLAYER_ATTACK_DAMAGE);
         assert!(game.monsters[0].flash > 0.0, "hit flash should trigger");
         assert!(game.monsters[0].aggro, "hit monster should aggro");
+    }
+
+    #[test]
+    fn attack_only_hits_in_facing_direction() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        game.player.facing_x = 1.0;
+        game.player.facing_y = 0.0;
+        game.monsters
+            .push(Entity::monster(game.player.x + 1.0, game.player.y)); // front
+        game.monsters
+            .push(Entity::monster(game.player.x - 1.0, game.player.y)); // behind
+        game.monsters
+            .push(Entity::monster(game.player.x, game.player.y + 1.0)); // side
+
+        game.input.attack = true;
+        game.update(FRAME_TIME);
+
+        assert_eq!(
+            game.monsters[0].hp,
+            50 - PLAYER_ATTACK_DAMAGE,
+            "monster in front should be hit"
+        );
+        assert_eq!(game.monsters[1].hp, 50, "monster behind should be missed");
+        assert_eq!(game.monsters[2].hp, 50, "monster to the side should be missed");
     }
 
     #[test]
@@ -369,8 +422,8 @@ mod tests {
         let mut game = Game::new();
         let start_x = game.player.x;
 
+        game.input.hold_for_test(false, false, false, true);
         for _ in 0..10 {
-            game.input.move_right = true;
             game.update(FRAME_TIME);
             game.input.end_frame();
         }
@@ -437,8 +490,8 @@ mod tests {
     fn walk_phase_advances_only_when_moving() {
         let mut game = Game::new();
 
+        game.input.hold_for_test(false, false, false, true);
         for _ in 0..5 {
-            game.input.move_right = true;
             game.update(FRAME_TIME);
             game.input.end_frame();
         }
@@ -446,6 +499,7 @@ mod tests {
         assert!(game.player.walk_phase > 0.0);
         assert!(game.player.facing_x > 0.0, "player should face right");
 
+        game.input.hold_for_test(false, false, false, false);
         game.update(FRAME_TIME);
         assert!(!game.player.moving);
         assert_eq!(game.player.walk_phase, 0.0, "idle resets the walk cycle");

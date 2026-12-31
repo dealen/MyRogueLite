@@ -10,6 +10,10 @@ pub const MONSTER_SPEED: f64 = 3.0;
 pub const PLAYER_ATTACK_RANGE: f64 = 1.4;
 pub const PLAYER_ATTACK_DAMAGE: u32 = 25;
 pub const PLAYER_ATTACK_COOLDOWN: f64 = 0.4;
+/// Directional attack cone: dot product threshold between the swing
+/// direction and the direction to the target. 0.34 ~= 70 degrees half
+/// angle, matching the visual swing arc.
+pub const PLAYER_ATTACK_CONE_DOT: f64 = 0.34;
 
 pub const MONSTER_ATTACK_RANGE: f64 = 1.1;
 pub const MONSTER_ATTACK_DAMAGE: u32 = 10;
@@ -28,7 +32,7 @@ pub const MONSTER_LUNGE_TIME: f64 = 0.15;
 
 /// Walk cycle advance rate, in phase units per second. One full
 /// two-frame cycle takes 2 / WALK_PHASE_RATE seconds.
-pub const WALK_PHASE_RATE: f64 = 10.0;
+pub const WALK_PHASE_RATE: f64 = 8.0;
 
 pub struct Entity {
     /// Position in tile coordinates (fractional for smooth movement).
@@ -56,6 +60,8 @@ pub struct Entity {
     pub walk_phase: f64,
     /// Whether the entity actually moved this tick.
     pub moving: bool,
+    /// Always-advancing animation clock (idle breathing, gold twinkle).
+    pub anim_time: f64,
 }
 
 impl Entity {
@@ -77,6 +83,7 @@ impl Entity {
             attack_anim: 0.0,
             walk_phase: 0.0,
             moving: false,
+            anim_time: 0.0,
         }
     }
 

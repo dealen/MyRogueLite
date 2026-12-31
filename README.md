@@ -38,13 +38,21 @@ close — keep your distance, strike when they're in range, and grab gold on
 the way. If your HP hits zero, it's game over. Everything flashes white
 when it takes a hit.
 
+**Attacks are directional**: a swing only hits goblins inside the arc in
+front of you. Face a goblin by moving toward it before you swing.
+
 ## Animations
 
-- **Walk cycle**: two alternating sprite frames (legs apart / together)
-  with a one-pixel vertical bob, advancing only while you actually move
+- **Walk cycle**: two strongly contrasting frames (wide stride / legs
+  together) with a one-pixel vertical bob, advancing only while you
+  actually move
+- **Idle breathing**: a slow one-pixel bob so the knight feels alive
+  when standing still
 - **Sword swing**: attacking sweeps a blade in a ~140° arc toward the
   direction you're facing, with a fading slash trail behind it
-- **Goblin lunge**: goblins dart toward you and back when they attack
+- **Goblin hop + lunge**: goblins hop while chasing you and dart toward
+  you when they attack
+- **Gold twinkle**: gold piles blink their sparkle pixel
 - **Hit flash**: anything that takes damage flashes white
 
 ## How the rendering works
@@ -60,7 +68,9 @@ at 60 FPS.
   defined as ASCII art + color palettes in `src/sprites.rs`
 - Fixed-timestep game loop (60 Hz) with an accumulator, so game speed is
   independent of frame rate
-- Input is polled once per rendered frame so fast frames never drop keys
+- Input uses raw key press/release tracking (kitty keyboard protocol)
+  with a bridge-timer fallback, so movement responds instantly instead of
+  waiting for the terminal's delayed key-repeat
 - Smoothly following camera, clamped to the map
 - Deterministic floor speckle: texture without flicker
 
