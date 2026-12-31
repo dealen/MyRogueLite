@@ -69,8 +69,9 @@ at 60 FPS.
 - Fixed-timestep game loop (60 Hz) with an accumulator, so game speed is
   independent of frame rate
 - Input uses raw key press/release tracking (kitty keyboard protocol)
-  with a bridge-timer fallback, so movement responds instantly instead of
-  waiting for the terminal's delayed key-repeat
+  with an adaptive bridge-timer fallback, so movement responds instantly
+  instead of waiting for the terminal's delayed key-repeat. A quick tap
+  moves about one tile; holding moves continuously.
 - Smoothly following camera, clamped to the map
 - Deterministic floor speckle: texture without flicker
 
