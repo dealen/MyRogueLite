@@ -141,7 +141,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         }
         // Hop while moving.
         if m.moving && (m.walk_phase % 2.0) >= 1.0 {
-            oy -= 2;
+            oy -= (TILE_PX / 4).max(1);
         }
         blit_centered(canvas, &monster, m.x, m.y, ox, oy, tint);
     }
@@ -149,11 +149,11 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         let p = &game.player;
         let tint = if p.flash > 0.0 { Some(FLASH) } else { None };
         let (sprite, bob) = if p.moving {
-            // Two-frame walk cycle; the passing frame bobs up two pixels.
+            // Two-frame walk cycle; the passing frame bobs up a little.
             if (p.walk_phase % 2.0) < 1.0 {
                 (&player_walk_a, 0)
             } else {
-                (&player_walk_b, -2)
+                (&player_walk_b, -(TILE_PX / 4).max(1))
             }
         } else {
             // Idle: gentle breathing bob on a slow cycle.
@@ -475,11 +475,11 @@ mod tests {
 
         let cx = (game.player.x * TILE_PX as f64).round() as i32;
         let cy = (game.player.y * TILE_PX as f64).round() as i32;
-        // Player art row 0 is "..hhhh.." -> first hair pixel at offset
-        // (2, 0); the 8x10 sprite's top-left is (cx - 4, cy - 5).
-        assert_eq!(canvas.get(cx - 4 + 2, cy - 5), PLAYER_HAIR);
-        // Row 2 is ".hffffh." -> face pixel at offset (2, 2).
-        assert_eq!(canvas.get(cx - 4 + 2, cy - 5 + 2), PLAYER_FACE);
+        // Player art row 0 is ".hhhh." -> first hair pixel at offset
+        // (1, 0); the 6x8 sprite's top-left is (cx - 3, cy - 4).
+        assert_eq!(canvas.get(cx - 3 + 1, cy - 4), PLAYER_HAIR);
+        // Row 2 is ".ffff." -> face pixel at offset (1, 2).
+        assert_eq!(canvas.get(cx - 3 + 1, cy - 4 + 2), PLAYER_FACE);
     }
 
     /// Renders the whole world canvas as text so the pixel art can be

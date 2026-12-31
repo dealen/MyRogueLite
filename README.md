@@ -18,6 +18,24 @@ Any modern terminal with truecolor support works. The camera follows you,
 so the window size just controls how much of the dungeon you can see —
 bigger is better (100x30 or more recommended).
 
+## Terminal input support
+
+For the most precise controls (instant stops, no key-repeat hitch), use a
+terminal with the kitty keyboard protocol: kitty, foot, or WezTerm with
+this in `~/.config/wezterm/wezterm.lua`:
+
+```lua
+local wezterm = require 'wezterm'
+local config = wezterm.config_builder and wezterm.config_builder() or {}
+config.enable_kitty_keyboard = true
+return config
+```
+
+Other terminals (e.g. GNOME Terminal) use an automatic fallback: taps move
+a small fixed amount and holding moves continuously after the OS key-repeat
+delay. Set `MYROGUELITE_DEBUG_INPUT=1` to log raw key events to
+`myroguelite-input.log` for diagnosing input issues.
+
 ## Controls
 
 | Key | Action |
@@ -64,15 +82,15 @@ twice as tall as they are wide, the pixels come out roughly square — so
 sprites look like real pixel art and sub-tile movement is actually visible
 at 60 FPS.
 
-- One map tile = 8x8 pixels; the knight is 8x10 and goblins are 8x8,
+- One map tile = 6x6 pixels; the knight is 6x8 and goblins are 6x6,
   hand-drawn as ASCII art + color palettes in `src/sprites.rs`.
   The camera follows you, so maximize your window to see more dungeon.
 - Fixed-timestep game loop (60 Hz) with an accumulator, so game speed is
   independent of frame rate
 - Input uses raw key press/release tracking (kitty keyboard protocol)
-  with an adaptive bridge-timer fallback, so movement responds instantly
-  instead of waiting for the terminal's delayed key-repeat. A quick tap
-  moves about one tile; holding moves continuously.
+  when the terminal reports releases, with an adaptive bridge-timer
+  fallback otherwise. A quick tap moves about one tile; holding moves
+  continuously.
 - Smoothly following camera, clamped to the map
 - Deterministic floor speckle: texture without flicker
 

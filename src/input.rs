@@ -1,26 +1,28 @@
 //! Keyboard input handling.
 //!
-//! Movement uses raw key press/release tracking (kitty keyboard protocol
-//! when the terminal supports it) instead of relying on key-repeat events:
-//! terminals delay repeats by ~0.5s after the initial press, which made
-//! movement feel laggy and stuttery.
+//! Two modes, switched automatically:
 //!
-//! Because terminals without release events can't distinguish a quick tap
-//! from a held key during the initial repeat delay, the bridge is
-//! adaptive:
-//! - a fresh press gets a short bridge, so a tap moves about one tile;
-//! - once a repeat event arrives within the repeat window, the key is
-//!   considered held and gets a longer bridge, so holding stays smooth;
-//! - a release event (kitty protocol) stops movement instantly and clears
-//!   the repeat history, so the next press is always treated as fresh.
+//! - **Protocol mode** (kitty keyboard protocol): once any key release
+//!   event has been observed, the terminal is known to report releases,
+//!   so a press holds the direction until its release arrives. No bridge
+//!   timers, no repeat-delay hitch, instant stops.
+//! - **Fallback mode**: for terminals that never send releases. A fresh
+//!   press gets a short bridge so a tap moves only a little; a repeat
+//!   within the repeat window marks the key as held and extends the
+//!   bridge so holding stays smooth between repeats.
+//!
+//! Set MYROGUELITE_DEBUG_INPUT=1 to log every key event to
+//! myroguelite-input.log in the current directory (used for diagnosing
+//! terminal input behavior).
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::{Duration, Instant};
 
-/// Bridge after a fresh press: a quick tap moves ~1 tile at player speed.
-const TAP_BRIDGE: Duration = Duration::from_millis(120);
-/// Bridge once repeats prove the key is held: covers the gap between
-/// repeat events (~30-50ms) with ample margin.
+/// Bridge after a fresh press in fallback mode: a quick tap moves only
+/// a fraction of a tile at player speed.
+const TAP_BRIDGE: Duration = Duration::from_millis(80);
+/// Bridge once repeats prove the key is held in fallback mode: covers
+/// the gap between repeat events (~30-50ms) with ample margin.
 const HELD_BRIDGE: Duration = Duration::from_millis(250);
 /// A press arriving within this window after the previous one for the
 /// same direction counts as a repeat (covers the initial repeat delay).
@@ -37,7 +39,8 @@ enum Dir {
 #[derive(Default)]
 struct KeyState {
     last_event: Option<Instant>,
-    /// Whether repeats have proven this key is being held.
+    /// Whether this key is considered held (until release in protocol
+    /// mode, or via repeat detection in fallback mode).
     held: bool,
 }
 
@@ -47,8 +50,29 @@ pub struct InputState {
     down: KeyState,
     left: KeyState,
     right: KeyState,
+    /// Whether any release event has ever been observed.
+    saw_release: bool,
     pub attack: bool,
     pub quit: bool,
+}
+
+fn debug_enabled() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| std::env::var_os("MYROGUELITE_DEBUG_INPUT").is_some())
+}
+
+fn debug_log(code: &KeyCode, kind: &KeyEventKind) {
+    if !debug_enabled() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("myroguelite-input.log")
+    {
+        let _ = writeln!(f, "{kind:?} {code:?}");
+    }
 }
 
 impl InputState {
@@ -65,6 +89,7 @@ impl InputState {
             else {
                 continue;
             };
+            debug_log(&code, &kind);
             let pressed = matches!(kind, KeyEventKind::Press | KeyEventKind::Repeat);
             let released = kind == KeyEventKind::Release;
             if !pressed && !released {
@@ -104,39 +129,48 @@ impl InputState {
     }
 
     fn on_press(&mut self, dir: Dir) {
-        let key = self.slot(dir);
         let now = Instant::now();
-        // A press soon after the previous one for this direction is a
-        // repeat: the key is being held, not tapped.
-        key.held = key
-            .last_event
-            .is_some_and(|prev| now.duration_since(prev) < REPEAT_WINDOW);
+        let protocol = self.saw_release;
+        let key = self.slot(dir);
+        if protocol {
+            // Release events exist: hold until the matching release.
+            key.held = true;
+        } else {
+            // Fallback: a press soon after the previous one is a repeat.
+            key.held = key
+                .last_event
+                .is_some_and(|prev| now.duration_since(prev) < REPEAT_WINDOW);
+        }
         key.last_event = Some(now);
     }
 
     fn on_release(&mut self, dir: Dir) {
+        self.saw_release = true;
         let key = self.slot(dir);
         key.last_event = None;
         key.held = false;
     }
 
-    fn active(key: &KeyState) -> bool {
-        key.last_event.is_some_and(|t| {
-            t.elapsed() < if key.held { HELD_BRIDGE } else { TAP_BRIDGE }
-        })
+    fn active(key: &KeyState, protocol: bool) -> bool {
+        match key.last_event {
+            None => false,
+            // Protocol mode: held until the release event arrives.
+            Some(_) if protocol && key.held => true,
+            Some(t) => t.elapsed() < if key.held { HELD_BRIDGE } else { TAP_BRIDGE },
+        }
     }
 
     pub fn move_up(&self) -> bool {
-        Self::active(&self.up)
+        Self::active(&self.up, self.saw_release)
     }
     pub fn move_down(&self) -> bool {
-        Self::active(&self.down)
+        Self::active(&self.down, self.saw_release)
     }
     pub fn move_left(&self) -> bool {
-        Self::active(&self.left)
+        Self::active(&self.left, self.saw_release)
     }
     pub fn move_right(&self) -> bool {
-        Self::active(&self.right)
+        Self::active(&self.right, self.saw_release)
     }
 
     /// Clear per-frame state. Called after all fixed updates of a frame.
@@ -144,7 +178,7 @@ impl InputState {
         self.attack = false;
     }
 
-    /// Test helper: directly set the held directions.
+    /// Test helper: directly set the held directions (fallback mode).
     #[cfg(test)]
     pub fn hold_for_test(&mut self, up: bool, down: bool, left: bool, right: bool) {
         let now = Instant::now();
@@ -208,16 +242,18 @@ mod tests {
     }
 
     #[test]
-    fn release_resets_repeat_history() {
+    fn protocol_mode_holds_until_release() {
         let mut input = InputState::default();
         input.on_press(Dir::Up);
+        input.on_release(Dir::Up); // first release -> protocol mode
         input.on_press(Dir::Up);
-        input.on_release(Dir::Up);
-        input.on_press(Dir::Up); // fresh press again, not a repeat
-        std::thread::sleep(TAP_BRIDGE + Duration::from_millis(40));
+
+        std::thread::sleep(TAP_BRIDGE + HELD_BRIDGE + Duration::from_millis(40));
         assert!(
-            !input.move_up(),
-            "press after release should use the short tap bridge"
+            input.move_up(),
+            "in protocol mode a press holds with no bridge expiry"
         );
+        input.on_release(Dir::Up);
+        assert!(!input.move_up(), "release stops instantly");
     }
 }

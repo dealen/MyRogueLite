@@ -7,7 +7,7 @@ use crate::gfx::{Rgb, Sprite};
 
 /// Size of one map tile in pixels. The world is drawn at this zoom and
 /// the camera follows the player, so a bigger window shows more dungeon.
-pub const TILE_PX: i32 = 8;
+pub const TILE_PX: i32 = 6;
 
 // -- Palette ----------------------------------------------------------------
 
@@ -64,22 +64,20 @@ const PLAYER_PALETTE: [(char, Rgb); 7] = [
     ('l', PLAYER_LEGS),
 ];
 
-/// The player: a little knight, 8x10 pixels. He overflows his 8x8 tile
+/// The player: a little knight, 6x8 pixels. He overflows his 6x6 tile
 /// by one pixel top and bottom so he looks like he stands on the ground.
 /// This is the idle / standing frame.
 pub fn player_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            "..hhhh..",
-            ".hhhhhh.",
-            ".hffffh.",
-            ".feffef.",
-            "..ffff..",
-            ".bbbbbb.",
-            "bbbbbbbb",
-            ".bBBBBb.",
-            ".bnnnnb.",
-            "..l..l..",
+            ".hhhh.",
+            "hhhhhh",
+            ".ffff.",
+            ".effe.",
+            ".bbbb.",
+            "bbbbbb",
+            ".bnnb.",
+            ".l..l.",
         ],
         &PLAYER_PALETTE,
     )
@@ -89,53 +87,47 @@ pub fn player_sprite() -> Sprite {
 pub fn player_walk_a() -> Sprite {
     Sprite::from_art(
         &[
-            "..hhhh..",
-            ".hhhhhh.",
-            ".hffffh.",
-            ".feffef.",
-            "..ffff..",
-            ".bbbbbb.",
-            "bbbbbbbb",
-            ".bBBBBb.",
-            ".bnnnnb.",
-            ".l....l.",
+            ".hhhh.",
+            "hhhhhh",
+            ".ffff.",
+            ".effe.",
+            ".bbbb.",
+            "bbbbbb",
+            ".bnnb.",
+            "l....l",
         ],
         &PLAYER_PALETTE,
     )
 }
 
 /// Passing frame of the walk cycle: arms and legs together. Rendered
-/// two pixels higher than the contact frame to create a walking bob.
+/// one pixel higher than the contact frame to create a walking bob.
 pub fn player_walk_b() -> Sprite {
     Sprite::from_art(
         &[
-            "..hhhh..",
-            ".hhhhhh.",
-            ".hffffh.",
-            ".feffef.",
-            "..ffff..",
-            ".bbbbbb.",
-            ".bbbbbb.",
-            ".bBBBBb.",
-            ".bnnnnb.",
-            "...ll...",
+            ".hhhh.",
+            "hhhhhh",
+            ".ffff.",
+            ".effe.",
+            ".bbbb.",
+            ".bbbb.",
+            ".bnnb.",
+            "..ll..",
         ],
         &PLAYER_PALETTE,
     )
 }
 
-/// A goblin, 8x8 pixels: horns, wide head, glowing red eyes, teeth.
+/// A goblin, 6x6 pixels: horns, red eyes, teeth.
 pub fn monster_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            "g......g",
-            ".gggggg.",
-            "gggggggg",
-            "grrggrrg",
-            "gggggggg",
-            ".gwwwwg.",
-            "..gggg..",
-            "..g..g..",
+            "g....g",
+            ".gggg.",
+            "grggrg",
+            "gggggg",
+            ".gwwg.",
+            ".g..g.",
         ],
         &[
             ('g', MONSTER_BODY),
@@ -149,14 +141,12 @@ pub fn monster_sprite() -> Sprite {
 pub fn gold_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            "........",
-            "........",
-            "..yyyy..",
-            ".yyyyyy.",
-            "yyywyyyy",
-            ".yyyyyy.",
-            "..yyyy..",
-            "........",
+            "......",
+            "..yy..",
+            ".yyyy.",
+            "yywyyy",
+            ".yyyy.",
+            "..yy..",
         ],
         &[
             ('y', GOLD),
@@ -170,14 +160,12 @@ pub fn gold_sprite() -> Sprite {
 pub fn gold_sprite_dim() -> Sprite {
     Sprite::from_art(
         &[
-            "........",
-            "........",
-            "..yyyy..",
-            ".yyyyyy.",
-            "yyyyyyyy",
-            ".yyyyyy.",
-            "..yyyy..",
-            "........",
+            "......",
+            "..yy..",
+            ".yyyy.",
+            "yyyyyy",
+            ".yyyy.",
+            "..yy..",
         ],
         &[('y', GOLD)],
     )
