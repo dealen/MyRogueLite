@@ -1,8 +1,8 @@
-//! MyRogueLite — a real-time terminal roguelite
+//! MyRogueLite — a turn-based terminal roguelike
 //!
 //! A dungeon crawler inspired by classic Rogue, rendered as pixel art
-//! with half-block characters at a fixed 60 FPS. Explore procedurally
-//! generated dungeons, fight goblins, and gather gold.
+//! with half-block characters. Every action is one turn; sprites slide
+//! smoothly between tiles for presentation.
 
 mod game;
 mod gfx;
@@ -66,34 +66,24 @@ fn main() -> io::Result<()> {
 
 fn run_game(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
     let mut game = Game::new();
-
     let mut last_frame = std::time::Instant::now();
-    let mut accumulator = Duration::ZERO;
 
     loop {
         let now = std::time::Instant::now();
-        let delta = now - last_frame;
+        // Real elapsed time drives animations only; gameplay is turn-based.
+        // Clamp so a stalled window doesn't fast-forward animations.
+        let dt = (now - last_frame).min(Duration::from_millis(100));
         last_frame = now;
-        accumulator += delta;
 
-        // Input is polled once per rendered frame (not per fixed update)
-        // so fast frames never drop keypresses between updates.
         game.input.poll();
         if game.input.quit {
             return Ok(());
         }
 
-        // Fixed timestep updates
-        while accumulator >= FRAME_TIME {
-            game.update(FRAME_TIME);
-            accumulator -= FRAME_TIME;
-        }
-        game.input.end_frame();
-
-        // Render
+        game.update(dt);
         terminal.draw(|f| render::render(f, &mut game))?;
 
-        // Sleep to avoid busy-waiting
+        // Cap the render rate to avoid busy-waiting.
         let elapsed = last_frame.elapsed();
         if elapsed < FRAME_TIME {
             std::thread::sleep(FRAME_TIME - elapsed);

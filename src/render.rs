@@ -118,7 +118,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
             } else {
                 &gold_dim
             };
-            blit_centered(canvas, sprite, item.x, item.y, 0, 0, None);
+            blit_centered(canvas, sprite, item.vis_x, item.vis_y, 0, 0, None);
         }
     }
     for m in &game.monsters {
@@ -143,7 +143,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         if m.moving && (m.walk_phase % 2.0) >= 1.0 {
             oy -= (TILE_PX / 4).max(1);
         }
-        blit_centered(canvas, &monster, m.x, m.y, ox, oy, tint);
+        blit_centered(canvas, &monster, m.vis_x, m.vis_y, ox, oy, tint);
     }
     if game.player.alive {
         let p = &game.player;
@@ -160,7 +160,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
             let breathe = if (p.anim_time % 1.6) < 0.8 { 0 } else { -1 };
             (&player_stand, breathe)
         };
-        blit_centered(canvas, sprite, p.x, p.y, 0, bob, tint);
+        blit_centered(canvas, sprite, p.vis_x, p.vis_y, 0, bob, tint);
         draw_sword_swing(canvas, p);
     }
 }
@@ -177,8 +177,8 @@ fn draw_sword_swing(canvas: &mut Canvas, p: &Entity) {
     const SWEEP: f64 = 2.4; // total arc in radians (~140 degrees)
     let angle = base - SWEEP / 2.0 + SWEEP * t;
 
-    let cx = p.x * TILE_PX as f64;
-    let cy = p.y * TILE_PX as f64;
+    let cx = p.vis_x * TILE_PX as f64;
+    let cy = p.vis_y * TILE_PX as f64;
     let (cos, sin) = (angle.cos(), angle.sin());
 
     let hilt_r = TILE_PX as f64 * 0.5;
@@ -231,8 +231,8 @@ fn update_camera(game: &mut Game, area: Rect) {
     let map_w = (MAP_WIDTH as i32 * TILE_PX) as f64;
     let map_h = (MAP_HEIGHT as i32 * TILE_PX) as f64;
 
-    let px = game.player.x * TILE_PX as f64;
-    let py = game.player.y * TILE_PX as f64;
+    let px = game.player.vis_x * TILE_PX as f64;
+    let py = game.player.vis_y * TILE_PX as f64;
 
     let target_x = if map_w <= view_w {
         (map_w - view_w) / 2.0
@@ -313,6 +313,8 @@ fn render_hud(f: &mut Frame, game: &Game, area: Rect) {
             format!("Goblins left: {}", monsters_left),
             base.fg(Color::Rgb(140, 240, 160)),
         ),
+        Span::raw("  "),
+        Span::styled(format!("Turn {}", game.turns), base.fg(TEXT_DIM)),
     ]);
     f.render_widget(Paragraph::new(stats).style(base), chunks[0]);
 
@@ -327,7 +329,8 @@ fn render_hud(f: &mut Frame, game: &Game, area: Rect) {
 
     // Line 3: controls hint.
     f.render_widget(
-        Paragraph::new("WASD / arrows move  ·  SPACE attack  ·  Q quit").style(base.fg(Color::Rgb(70, 70, 92))),
+        Paragraph::new("WASD/arrows step (hold to walk)  ·  SPACE swing  ·  . wait  ·  Q quit")
+            .style(base.fg(Color::Rgb(70, 70, 92))),
         chunks[2],
     );
 }
@@ -351,13 +354,13 @@ fn render_game_over(f: &mut Frame, game: &Game, won: bool) {
 
     let text = if won {
         format!(
-            "You cleared the dungeon!\n\n◆ Gold: {}\n☠ Kills: {}\nTime: {:.1}s\n\nPress Q to quit",
-            game.gold, game.kills, game.elapsed
+            "You cleared the dungeon!\n\n◆ Gold: {}\n☠ Kills: {}\nTurns: {}\n\nPress Q to quit",
+            game.gold, game.kills, game.turns
         )
     } else {
         format!(
-            "You died!\n\n◆ Gold: {}\n☠ Kills: {}\nTime: {:.1}s\n\nPress Q to quit",
-            game.gold, game.kills, game.elapsed
+            "You died!\n\n◆ Gold: {}\n☠ Kills: {}\nTurns: {}\n\nPress Q to quit",
+            game.gold, game.kills, game.turns
         )
     };
 
@@ -421,6 +424,7 @@ mod tests {
         let text = buffer_text(&terminal);
         assert!(text.contains('▀'), "expected half-block pixels");
         assert!(text.contains("HP"), "expected HP bar in HUD");
+        assert!(text.contains("Turn"), "expected turn counter in HUD");
         assert!(text.contains("WASD"), "expected controls hint");
     }
 
@@ -435,32 +439,28 @@ mod tests {
         draw_frame(220, 70);
     }
 
-    /// Drives the real game loop (input -> fixed update -> render) for
-    /// 120 frames, the same way main.rs does, and checks the world moves.
+    /// Drives the real loop (input -> update -> render) for 120 frames,
+    /// the same way main.rs does, and checks turns and rendering.
     #[test]
     fn simulates_120_frames_end_to_end() {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut game = Game::new();
+        // Survive any number of goblin retaliations during the test.
+        game.player.hp = 1_000_000;
+        game.player.max_hp = 1_000_000;
 
-        let start_x = game.player.x;
-
-        for frame in 0..120 {
-            // Hold "move right" for the first second, then idle.
-            game.input
-                .hold_for_test(false, false, false, frame < 60);
+        for _ in 0..120 {
+            game.input.push_for_test(crate::input::Action::Wait);
             game.update(crate::FRAME_TIME);
-            game.input.end_frame();
             terminal.draw(|f| render(f, &mut game)).unwrap();
         }
 
-        assert!(game.player.x > start_x, "player should have moved");
-        assert!(game.cam_ready, "camera should be initialized");
-        assert!(game.elapsed >= 1.9, "two seconds of game time should pass");
-
+        assert_eq!(game.turns, 120, "each wait should consume one turn");
         let text = buffer_text(&terminal);
         assert!(text.contains('▀'), "frames should render half blocks");
         assert!(text.contains("HP"), "HUD should still render");
+        assert!(text.contains("Turn 120"), "HUD should count turns");
     }
 
     #[test]
@@ -473,8 +473,8 @@ mod tests {
         draw_map(&mut canvas, &game.map);
         draw_entities(&mut canvas, &game);
 
-        let cx = (game.player.x * TILE_PX as f64).round() as i32;
-        let cy = (game.player.y * TILE_PX as f64).round() as i32;
+        let cx = (game.player.vis_x * TILE_PX as f64).round() as i32;
+        let cy = (game.player.vis_y * TILE_PX as f64).round() as i32;
         // Player art row 0 is ".hhhh." -> first hair pixel at offset
         // (1, 0); the 6x8 sprite's top-left is (cx - 3, cy - 4).
         assert_eq!(canvas.get(cx - 3 + 1, cy - 4), PLAYER_HAIR);

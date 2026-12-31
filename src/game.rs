@@ -1,8 +1,13 @@
-//! Core game state and update logic.
+//! Core game state and turn logic.
+//!
+//! Turn-based rules: each player action (step, swing, wait) consumes one
+//! turn, after which every monster takes its turn. Bumping a wall only
+//! changes facing and is free. Logical positions move in whole-tile
+//! steps; rendered positions ease toward them for smooth visuals.
 
 use std::time::Duration;
 use crate::entity::*;
-use crate::input::InputState;
+use crate::input::{Action, InputState};
 use crate::map::Map;
 
 pub enum GameState {
@@ -22,7 +27,7 @@ pub struct Game {
     pub message: String,
     pub message_timer: f64,
     pub kills: u32,
-    pub elapsed: f64,
+    pub turns: u32,
     /// Camera top-left corner, in pixel coordinates.
     pub cam_x: f64,
     pub cam_y: f64,
@@ -64,31 +69,23 @@ impl Game {
             input: InputState::default(),
             state: GameState::Playing,
             gold: 0,
-            message: String::from("Slay every goblin in the dungeon!"),
+            message: String::from("Slay every goblin! Each action is one turn."),
             message_timer: 5.0,
             kills: 0,
-            elapsed: 0.0,
+            turns: 0,
             cam_x: 0.0,
             cam_y: 0.0,
             cam_ready: false,
         }
     }
 
-    /// Advance the game by one fixed timestep.
-    /// Input is polled by the caller once per rendered frame.
+    /// Advance timers and process queued player actions.
     pub fn update(&mut self, dt: Duration) {
         let dt_secs = dt.as_secs_f64();
-        self.elapsed += dt_secs;
-
-        match self.state {
-            GameState::Playing => self.update_playing(dt_secs),
-            GameState::Won | GameState::Lost => {}
-        }
 
         if self.message_timer > 0.0 {
             self.message_timer -= dt_secs;
         }
-
         self.player.flash = (self.player.flash - dt_secs).max(0.0);
         self.player.attack_anim = (self.player.attack_anim - dt_secs).max(0.0);
         self.player.anim_time += dt_secs;
@@ -100,232 +97,215 @@ impl Game {
         for item in &mut self.items {
             item.anim_time += dt_secs;
         }
+
+        if matches!(self.state, GameState::Playing) {
+            let actions = self.input.take_actions();
+            for action in actions {
+                if !matches!(self.state, GameState::Playing) {
+                    break;
+                }
+                self.player_turn(action);
+            }
+        }
+
+        self.update_visuals(dt_secs);
     }
 
-    fn update_playing(&mut self, dt: f64) {
-        self.update_player(dt);
-        self.update_monsters(dt);
+    /// Perform one player action.
+    fn player_turn(&mut self, action: Action) {
+        match action {
+            Action::Step(dx, dy) => {
+                let len = ((dx * dx + dy * dy) as f64).sqrt();
+                self.player.facing_x = dx as f64 / len;
+                self.player.facing_y = dy as f64 / len;
+
+                let tx = self.player.tile_x() + dx;
+                let ty = self.player.tile_y() + dy;
+                if !self.map.is_walkable(tx as f64 + 0.5, ty as f64 + 0.5) {
+                    return; // bumping a wall only turns you around: free
+                }
+                if let Some(idx) = self.monster_at(tx, ty) {
+                    self.bump_attack(idx);
+                    self.finish_turn();
+                    return;
+                }
+                self.player.x = tx as f64 + 0.5;
+                self.player.y = ty as f64 + 0.5;
+                self.finish_turn();
+            }
+            Action::Attack => {
+                self.swing();
+                self.finish_turn();
+            }
+            Action::Wait => self.finish_turn(),
+        }
+    }
+
+    /// End a consumed turn: pick up gold, let the monsters act, and
+    /// check the end conditions.
+    fn finish_turn(&mut self) {
+        self.turns += 1;
         self.update_items();
+        self.monster_turn();
         self.check_win_loss();
     }
 
-    fn update_player(&mut self, dt: f64) {
-        if !self.player.alive {
-            return;
+    /// Classic bump-to-attack: walking into a monster hits it.
+    fn bump_attack(&mut self, idx: usize) {
+        let dx = self.monsters[idx].x - self.player.x;
+        let dy = self.monsters[idx].y - self.player.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len > 0.0 {
+            self.player.facing_x = dx / len;
+            self.player.facing_y = dy / len;
         }
+        self.player.swing_x = self.player.facing_x;
+        self.player.swing_y = self.player.facing_y;
+        self.player.attack_anim = ATTACK_ANIM_TIME;
 
-        let mut dx = 0.0;
-        let mut dy = 0.0;
-
-        if self.input.move_up() {
-            dy -= 1.0;
-        }
-        if self.input.move_down() {
-            dy += 1.0;
-        }
-        if self.input.move_left() {
-            dx -= 1.0;
-        }
-        if self.input.move_right() {
-            dx += 1.0;
-        }
-
-        if dx != 0.0 && dy != 0.0 {
-            let inv = 1.0 / 2.0_f64.sqrt();
-            dx *= inv;
-            dy *= inv;
-        }
-
-        let (ox, oy) = (self.player.x, self.player.y);
-        if dx != 0.0 || dy != 0.0 {
-            // Face the input direction even when a wall blocks the move.
-            self.player.facing_x = dx;
-            self.player.facing_y = dy;
-            let speed = PLAYER_SPEED * dt;
-            self.player.try_move(dx * speed, dy * speed, &self.map);
-        }
-
-        // The walk cycle advances only on actual displacement.
-        self.player.moving =
-            (self.player.x - ox).abs() > 1e-9 || (self.player.y - oy).abs() > 1e-9;
-        if self.player.moving {
-            self.player.walk_phase += dt * WALK_PHASE_RATE;
+        let m = &mut self.monsters[idx];
+        m.hp = m.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
+        m.flash = HIT_FLASH_TIME;
+        m.aggro = true;
+        if m.hp == 0 {
+            m.alive = false;
+            self.kills += 1;
+            self.gold += 10;
+            self.set_message("Goblin slain! +10 gold");
         } else {
-            self.player.walk_phase = 0.0;
-        }
-
-        if self.player.attack_cooldown > 0.0 {
-            self.player.attack_cooldown -= dt;
-        }
-
-        if self.input.attack && self.player.attack_cooldown <= 0.0 {
-            self.player_attack();
+            self.set_message("You hit the goblin!");
         }
     }
 
-    fn player_attack(&mut self) {
-        self.player.attack_cooldown = PLAYER_ATTACK_COOLDOWN;
+    /// Sword swing: hits every monster inside the cone in front of the
+    /// player. Consumes a turn even on a miss.
+    fn swing(&mut self) {
         self.player.attack_anim = ATTACK_ANIM_TIME;
         self.player.swing_x = self.player.facing_x;
         self.player.swing_y = self.player.facing_y;
 
-        let player_x = self.player.x;
-        let player_y = self.player.y;
-        let (swing_x, swing_y) = (self.player.swing_x, self.player.swing_y);
+        let (px, py) = (self.player.x, self.player.y);
+        let (sx, sy) = (self.player.swing_x, self.player.swing_y);
         let mut hit_any = false;
-        let mut killed = false;
+        let mut kills = 0;
 
-        for monster in &mut self.monsters {
-            if !monster.alive {
+        for m in &mut self.monsters {
+            if !m.alive {
                 continue;
             }
-            let dx = monster.x - player_x;
-            let dy = monster.y - player_y;
+            let dx = m.x - px;
+            let dy = m.y - py;
             let dist = (dx * dx + dy * dy).sqrt();
             if dist > PLAYER_ATTACK_RANGE {
                 continue;
             }
-            // Directional cone: only hit monsters inside the swing arc.
             if dist > 0.001 {
-                let dot = (dx * swing_x + dy * swing_y) / dist;
+                let dot = (dx * sx + dy * sy) / dist;
                 if dot < PLAYER_ATTACK_CONE_DOT {
                     continue;
                 }
             }
-            monster.hp = monster.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
-            monster.aggro = true;
-            monster.flash = HIT_FLASH_TIME;
+            m.hp = m.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
+            m.aggro = true;
+            m.flash = HIT_FLASH_TIME;
             hit_any = true;
-
-            if monster.hp == 0 {
-                monster.alive = false;
-                killed = true;
+            if m.hp == 0 {
+                m.alive = false;
+                kills += 1;
             }
         }
 
-        if killed {
-            self.kills += 1;
-            self.gold += 10;
+        if kills > 0 {
+            self.kills += kills;
+            self.gold += 10 * kills;
             self.set_message("Goblin slain! +10 gold");
         } else if !hit_any {
             self.set_message("You swing at thin air...");
         }
     }
 
-    fn update_monsters(&mut self, dt: f64) {
-        let player_x = self.player.x;
-        let player_y = self.player.y;
-        let mut player_damaged = false;
+    /// Every monster takes its turn: adjacent monsters attack, aggro'd
+    /// monsters step one tile toward the player, others idle.
+    fn monster_turn(&mut self) {
+        let (px, py) = (self.player.x, self.player.y);
+        let mut hits = 0u32;
 
-        for monster in &mut self.monsters {
-            if !monster.alive {
+        for i in 0..self.monsters.len() {
+            if !self.monsters[i].alive {
                 continue;
             }
-
-            let dx = player_x - monster.x;
-            let dy = player_y - monster.y;
+            let (mx, my) = (self.monsters[i].x, self.monsters[i].y);
+            let dx = px - mx;
+            let dy = py - my;
             let dist = (dx * dx + dy * dy).sqrt();
-
             if dist <= MONSTER_AGGRO_RANGE {
-                monster.aggro = true;
+                self.monsters[i].aggro = true;
             }
 
-            monster.moving = false;
-            if !monster.aggro {
-                monster.walk_phase = 0.0;
+            // Adjacent (including diagonals): attack instead of moving.
+            if dx.abs().max(dy.abs()) <= 1.0 {
+                self.monsters[i].attack_anim = MONSTER_LUNGE_TIME;
+                hits += 1;
+                continue;
+            }
+            if !self.monsters[i].aggro {
                 continue;
             }
 
-            if monster.attack_cooldown > 0.0 {
-                monster.attack_cooldown -= dt;
-            }
-
-            if dist > MONSTER_ATTACK_RANGE {
-                if dist > 0.0 {
-                    let (ox, oy) = (monster.x, monster.y);
-                    let speed = MONSTER_SPEED * dt;
-                    monster.try_move(dx / dist * speed, dy / dist * speed, &self.map);
-                    monster.moving =
-                        (monster.x - ox).abs() > 1e-9 || (monster.y - oy).abs() > 1e-9;
+            // Step toward the player: diagonal first, then each axis.
+            // NB: f64::signum(0.0) is 1.0, not 0.0 — use an explicit sign
+            // so aligned monsters approach in a straight line.
+            let sx = sign(dx);
+            let sy = sign(dy);
+            for (cx, cy) in [(sx, sy), (sx, 0), (0, sy)] {
+                if cx == 0 && cy == 0 {
+                    continue;
                 }
-            } else if monster.attack_cooldown <= 0.0 {
-                monster.attack_cooldown = MONSTER_ATTACK_COOLDOWN;
-                monster.attack_anim = MONSTER_LUNGE_TIME;
-                player_damaged = true;
-            }
-
-            if monster.moving {
-                monster.walk_phase += dt * WALK_PHASE_RATE;
-            } else {
-                monster.walk_phase = 0.0;
+                let nx = mx.floor() as i32 + cx;
+                let ny = my.floor() as i32 + cy;
+                if !self.map.is_walkable(nx as f64 + 0.5, ny as f64 + 0.5) {
+                    continue;
+                }
+                if nx as f64 + 0.5 == px && ny as f64 + 0.5 == py {
+                    continue; // never step onto the player
+                }
+                if self.monster_at(nx, ny).is_some() {
+                    continue; // never stack on another monster
+                }
+                self.monsters[i].x = nx as f64 + 0.5;
+                self.monsters[i].y = ny as f64 + 0.5;
+                break;
             }
         }
 
-        if player_damaged {
-            self.player.hp = self.player.hp.saturating_sub(MONSTER_ATTACK_DAMAGE);
+        if hits > 0 {
+            let dmg = hits * MONSTER_ATTACK_DAMAGE;
+            self.player.hp = self.player.hp.saturating_sub(dmg);
             self.player.flash = HIT_FLASH_TIME;
-            self.set_message("A goblin hits you! -10 HP");
+            self.set_message(&format!("Goblins hit you! -{} HP", dmg));
             if self.player.hp == 0 {
                 self.player.alive = false;
             }
         }
-
-        self.separate_monsters();
     }
 
-    /// Push overlapping monsters apart so their sprites don't stack.
-    fn separate_monsters(&mut self) {
-        const MIN_DIST: f64 = 0.75;
-        let n = self.monsters.len();
-        let mut push = vec![(0.0_f64, 0.0_f64); n];
-
-        for i in 0..n {
-            if !self.monsters[i].alive {
-                continue;
-            }
-            for j in (i + 1)..n {
-                if !self.monsters[j].alive {
-                    continue;
-                }
-                let dx = self.monsters[j].x - self.monsters[i].x;
-                let dy = self.monsters[j].y - self.monsters[i].y;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist < 0.0001 {
-                    // Exactly stacked: no direction vector, so nudge them
-                    // apart along x and let normal separation take over.
-                    push[i].0 -= 0.05;
-                    push[j].0 += 0.05;
-                } else if dist < MIN_DIST {
-                    let overlap = (MIN_DIST - dist) * 0.5;
-                    let ux = dx / dist * overlap;
-                    let uy = dy / dist * overlap;
-                    push[i].0 -= ux;
-                    push[i].1 -= uy;
-                    push[j].0 += ux;
-                    push[j].1 += uy;
-                }
-            }
-        }
-
-        for i in 0..n {
-            let (px, py) = push[i];
-            if px != 0.0 || py != 0.0 {
-                self.monsters[i].try_move(px, py, &self.map);
-            }
-        }
+    /// Index of the living monster on a tile, if any.
+    fn monster_at(&self, tx: i32, ty: i32) -> Option<usize> {
+        self.monsters
+            .iter()
+            .position(|m| m.alive && m.tile_x() == tx && m.tile_y() == ty)
     }
 
     fn update_items(&mut self) {
-        let player_x = self.player.x;
-        let player_y = self.player.y;
+        let (px, py) = (self.player.x, self.player.y);
         let mut picked_up: u32 = 0;
 
         self.items.retain(|item| {
             if !item.alive {
                 return false;
             }
-            let dx = item.x - player_x;
-            let dy = item.y - player_y;
+            let dx = item.x - px;
+            let dy = item.y - py;
             if (dx * dx + dy * dy).sqrt() < 0.8 {
                 picked_up += item.gold_value;
                 false
@@ -345,9 +325,35 @@ impl Game {
             self.state = GameState::Lost;
             return;
         }
-
         if self.monsters.iter().all(|m| !m.alive) {
             self.state = GameState::Won;
+        }
+    }
+
+    /// Ease rendered positions toward logical ones and drive the walk
+    /// cycle from the sliding motion. Purely visual.
+    fn update_visuals(&mut self, dt: f64) {
+        let k = (dt * 18.0).min(1.0);
+        Self::ease_entity(&mut self.player, k, dt);
+        for m in &mut self.monsters {
+            Self::ease_entity(m, k, dt);
+        }
+    }
+
+    fn ease_entity(e: &mut Entity, k: f64, dt: f64) {
+        let dx = e.x - e.vis_x;
+        let dy = e.y - e.vis_y;
+        let remaining = (dx * dx + dy * dy).sqrt();
+        if remaining > 0.05 {
+            e.vis_x += dx * k;
+            e.vis_y += dy * k;
+            e.moving = true;
+            e.walk_phase += dt * WALK_PHASE_RATE;
+        } else {
+            e.vis_x = e.x;
+            e.vis_y = e.y;
+            e.moving = false;
+            e.walk_phase = 0.0;
         }
     }
 
@@ -357,161 +363,204 @@ impl Game {
     }
 }
 
+/// Sign of a value as -1, 0 or 1. Unlike f64::signum, sign(0.0) is 0.
+fn sign(v: f64) -> i32 {
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::{Tile, MAP_HEIGHT, MAP_WIDTH};
     use crate::FRAME_TIME;
 
-    #[test]
-    fn attack_damages_adjacent_monster() {
+    /// A game on an empty all-floor map, for deterministic logic tests.
+    fn open_game() -> Game {
         let mut game = Game::new();
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                game.map.set(x, y, Tile::Floor);
+            }
+        }
         game.monsters.clear();
-        game.player.facing_x = 1.0;
-        game.player.facing_y = 0.0;
-        game.monsters
-            .push(Entity::monster(game.player.x + 1.0, game.player.y));
+        game.items.clear();
+        game
+    }
 
-        game.input.attack = true;
+    fn step(game: &mut Game, action: Action) {
+        game.input.push_for_test(action);
         game.update(FRAME_TIME);
-
-        assert_eq!(game.monsters[0].hp, 50 - PLAYER_ATTACK_DAMAGE);
-        assert!(game.monsters[0].flash > 0.0, "hit flash should trigger");
-        assert!(game.monsters[0].aggro, "hit monster should aggro");
     }
 
     #[test]
-    fn attack_only_hits_in_facing_direction() {
-        let mut game = Game::new();
-        game.monsters.clear();
+    fn step_moves_exactly_one_tile() {
+        let mut game = open_game();
+        let (x0, y0) = (game.player.x, game.player.y);
+        step(&mut game, Action::Step(1, 0));
+        assert_eq!(game.player.x, x0 + 1.0);
+        assert_eq!(game.player.y, y0);
+        assert_eq!(game.turns, 1);
+        assert!(game.player.facing_x > 0.0, "should face the step direction");
+    }
+
+    #[test]
+    fn diagonal_step_moves_one_tile_each_axis() {
+        let mut game = open_game();
+        let (x0, y0) = (game.player.x, game.player.y);
+        step(&mut game, Action::Step(1, 1));
+        assert_eq!(game.player.x, x0 + 1.0);
+        assert_eq!(game.player.y, y0 + 1.0);
+        assert_eq!(game.turns, 1);
+    }
+
+    #[test]
+    fn wall_bump_is_free() {
+        let mut game = open_game();
+        let tx = game.player.tile_x();
+        let ty = game.player.tile_y();
+        game.map.set((tx + 1) as usize, ty as usize, Tile::Wall);
+        let x0 = game.player.x;
+
+        step(&mut game, Action::Step(1, 0));
+        assert_eq!(game.player.x, x0, "wall bump should not move the player");
+        assert_eq!(game.turns, 0, "wall bump should not consume a turn");
+        assert!(game.player.facing_x > 0.0, "but it should turn the player");
+    }
+
+    #[test]
+    fn bump_monster_attacks_instead_of_moving() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        game.monsters.push(Entity::monster(px + 1.0, py));
+
+        step(&mut game, Action::Step(1, 0));
+        assert_eq!(game.player.x, px, "player should not enter the monster tile");
+        assert_eq!(game.monsters[0].hp, 50 - PLAYER_ATTACK_DAMAGE);
+        assert_eq!(game.turns, 1);
+        assert!(game.player.facing_x > 0.0);
+    }
+
+    #[test]
+    fn swing_hits_cone_and_monsters_retaliate() {
+        let mut game = open_game();
         game.player.facing_x = 1.0;
         game.player.facing_y = 0.0;
-        game.monsters
-            .push(Entity::monster(game.player.x + 1.0, game.player.y)); // front
-        game.monsters
-            .push(Entity::monster(game.player.x - 1.0, game.player.y)); // behind
-        game.monsters
-            .push(Entity::monster(game.player.x, game.player.y + 1.0)); // side
+        let (px, py) = (game.player.x, game.player.y);
+        game.monsters.push(Entity::monster(px + 1.0, py)); // front
+        game.monsters.push(Entity::monster(px - 1.0, py)); // behind
 
-        game.input.attack = true;
-        game.update(FRAME_TIME);
-
+        step(&mut game, Action::Attack);
         assert_eq!(
             game.monsters[0].hp,
             50 - PLAYER_ATTACK_DAMAGE,
             "monster in front should be hit"
         );
         assert_eq!(game.monsters[1].hp, 50, "monster behind should be missed");
-        assert_eq!(game.monsters[2].hp, 50, "monster to the side should be missed");
+        assert!(
+            game.player.hp < game.player.max_hp,
+            "adjacent goblins should retaliate after the swing"
+        );
+        assert_eq!(game.turns, 1);
     }
 
     #[test]
-    fn out_of_range_attack_misses() {
-        let mut game = Game::new();
-        game.monsters.clear();
-        game.monsters
-            .push(Entity::monster(game.player.x + 5.0, game.player.y));
+    fn out_of_range_swing_misses_but_costs_a_turn() {
+        let mut game = open_game();
+        game.player.facing_x = 1.0;
+        game.player.facing_y = 0.0;
+        let (px, py) = (game.player.x, game.player.y);
+        game.monsters.push(Entity::monster(px + 5.0, py));
 
-        game.input.attack = true;
-        game.update(FRAME_TIME);
-
-        assert_eq!(game.monsters[0].hp, 50, "distant monster unharmed");
+        step(&mut game, Action::Attack);
+        assert_eq!(game.monsters[0].hp, 50);
+        assert_eq!(game.turns, 1, "a miss still consumes a turn");
     }
 
     #[test]
-    fn player_moves_when_input_held() {
-        let mut game = Game::new();
-        let start_x = game.player.x;
+    fn wait_lets_aggro_monsters_approach() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        let mut m = Entity::monster(px + 3.0, py);
+        m.aggro = true;
+        game.monsters.push(m);
 
-        game.input.hold_for_test(false, false, false, true);
-        for _ in 0..10 {
-            game.update(FRAME_TIME);
-            game.input.end_frame();
-        }
+        step(&mut game, Action::Wait);
+        assert_eq!(game.monsters[0].x, px + 2.0, "goblin should step closer");
+        assert_eq!(
+            game.monsters[0].y, py,
+            "aligned goblin should approach in a straight line"
+        );
+        assert_eq!(game.turns, 1);
+    }
 
-        assert!(game.player.x > start_x, "player should move right");
+    #[test]
+    fn idle_monsters_stay_put() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        // Beyond aggro range, so it never notices the player.
+        game.monsters.push(Entity::monster(px + 20.0, py));
+
+        step(&mut game, Action::Wait);
+        assert_eq!(game.monsters[0].x, px + 20.0);
+        assert!(!game.monsters[0].aggro);
+    }
+
+    #[test]
+    fn monsters_do_not_stack() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        // A is adjacent (attacks), B wants A's tile but must stay put.
+        game.monsters.push(Entity::monster(px + 1.0, py));
+        let mut b = Entity::monster(px + 2.0, py);
+        b.aggro = true;
+        game.monsters.push(b);
+
+        step(&mut game, Action::Wait);
+        assert_eq!(game.monsters[1].x, px + 2.0, "B should not enter A's tile");
+        assert_eq!(game.monsters[1].y, py);
+    }
+
+    #[test]
+    fn gold_is_picked_up_by_stepping_on_it() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        game.items.push(Entity::gold(px + 1.0, py, 15));
+
+        step(&mut game, Action::Step(1, 0));
+        assert_eq!(game.gold, 15);
+        assert!(game.items.is_empty(), "picked-up gold should be removed");
     }
 
     #[test]
     fn killing_all_monsters_wins() {
-        let mut game = Game::new();
-        for m in &mut game.monsters {
-            m.alive = false;
-        }
-        game.update(FRAME_TIME);
+        let mut game = open_game();
+        game.monsters.push(Entity::monster(game.player.x + 5.0, game.player.y));
+        game.monsters[0].alive = false;
+
+        step(&mut game, Action::Wait);
         assert!(matches!(game.state, GameState::Won));
     }
 
     #[test]
     fn dead_player_loses() {
-        let mut game = Game::new();
+        let mut game = open_game();
         game.player.alive = false;
         game.player.hp = 0;
-        game.update(FRAME_TIME);
+
+        step(&mut game, Action::Wait);
         assert!(matches!(game.state, GameState::Lost));
     }
 
     #[test]
-    fn monsters_separate_when_stacked() {
-        let mut game = Game::new();
-        game.monsters.clear();
-        let px = game.player.x;
-        let py = game.player.y;
-        // Two monsters on the player's own tile (guaranteed floor),
-        // exactly stacked.
-        game.monsters.push(Entity::monster(px, py));
-        game.monsters.push(Entity::monster(px, py));
-
-        game.update(FRAME_TIME);
-
-        let dx = game.monsters[0].x - game.monsters[1].x;
-        let dy = game.monsters[0].y - game.monsters[1].y;
-        let dist = (dx * dx + dy * dy).sqrt();
-        assert!(dist > 0.0, "exactly stacked monsters should push apart");
-    }
-
-    #[test]
-    fn nearby_monsters_separate_to_min_distance() {
-        let mut game = Game::new();
-        game.monsters.clear();
-        let px = game.player.x;
-        let py = game.player.y;
-        game.monsters.push(Entity::monster(px + 0.2, py));
-        game.monsters.push(Entity::monster(px - 0.2, py));
-
-        game.update(FRAME_TIME);
-
-        let dx = game.monsters[0].x - game.monsters[1].x;
-        let dy = game.monsters[0].y - game.monsters[1].y;
-        let dist = (dx * dx + dy * dy).sqrt();
-        assert!(dist > 0.4, "monsters should push apart, got {dist}");
-    }
-
-    #[test]
-    fn walk_phase_advances_only_when_moving() {
-        let mut game = Game::new();
-
-        game.input.hold_for_test(false, false, false, true);
-        for _ in 0..5 {
-            game.update(FRAME_TIME);
-            game.input.end_frame();
-        }
-        assert!(game.player.moving, "player should be in walking state");
-        assert!(game.player.walk_phase > 0.0);
-        assert!(game.player.facing_x > 0.0, "player should face right");
-
-        game.input.hold_for_test(false, false, false, false);
-        game.update(FRAME_TIME);
-        assert!(!game.player.moving);
-        assert_eq!(game.player.walk_phase, 0.0, "idle resets the walk cycle");
-    }
-
-    #[test]
     fn attack_triggers_swing_animation() {
-        let mut game = Game::new();
-        game.input.attack = true;
-        game.update(FRAME_TIME);
-        game.input.end_frame();
-
+        let mut game = open_game();
+        step(&mut game, Action::Attack);
         assert!(game.player.attack_anim > 0.0);
         assert_eq!(game.player.swing_y, 1.0, "swing locks to facing (down)");
 
@@ -523,14 +572,54 @@ mod tests {
 
     #[test]
     fn monster_attack_triggers_lunge() {
-        let mut game = Game::new();
-        game.monsters.clear();
-        game.monsters
-            .push(Entity::monster(game.player.x + 1.0, game.player.y));
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        game.monsters.push(Entity::monster(px + 1.0, py));
 
-        game.update(FRAME_TIME);
-
+        step(&mut game, Action::Wait);
         assert!(game.monsters[0].attack_anim > 0.0);
         assert!(game.player.hp < game.player.max_hp);
+    }
+
+    #[test]
+    fn sign_handles_zero_and_negatives() {
+        // Regression: f64::signum(0.0) is 1.0, which made aligned
+        // monsters lurch diagonally. Our sign() must return 0.
+        assert_eq!(sign(0.0), 0);
+        assert_eq!(sign(-0.0), 0);
+        assert_eq!(sign(2.5), 1);
+        assert_eq!(sign(-2.5), -1);
+    }
+
+    #[test]
+    fn diagonal_monster_approaches_diagonally() {
+        let mut game = open_game();
+        let (px, py) = (game.player.x, game.player.y);
+        let mut m = Entity::monster(px + 3.0, py + 2.0);
+        m.aggro = true;
+        game.monsters.push(m);
+
+        step(&mut game, Action::Wait);
+        assert_eq!(game.monsters[0].x, px + 2.0);
+        assert_eq!(game.monsters[0].y, py + 1.0);
+    }
+
+    #[test]
+    fn steps_are_visually_smooth() {
+        let mut game = open_game();
+        let x0 = game.player.x;
+        step(&mut game, Action::Step(1, 0));
+
+        assert!(
+            game.player.vis_x > x0 && game.player.vis_x < game.player.x,
+            "sprite should be sliding toward the new tile"
+        );
+        assert!(game.player.moving, "walk cycle should play while sliding");
+
+        for _ in 0..60 {
+            game.update(FRAME_TIME);
+        }
+        assert_eq!(game.player.vis_x, game.player.x, "sprite should arrive");
+        assert!(!game.player.moving);
     }
 }

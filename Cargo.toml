@@ -1,8 +1,8 @@
 [package]
 name = "myroguelite"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
-description = "A real-time terminal roguelite — dungeon crawling at 60 FPS"
+description = "A turn-based terminal roguelike with pixel-art graphics"
 license = "MIT"
 
 [dependencies]
