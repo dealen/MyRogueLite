@@ -38,6 +38,15 @@ close — keep your distance, strike when they're in range, and grab gold on
 the way. If your HP hits zero, it's game over. Everything flashes white
 when it takes a hit.
 
+## Animations
+
+- **Walk cycle**: two alternating sprite frames (legs apart / together)
+  with a one-pixel vertical bob, advancing only while you actually move
+- **Sword swing**: attacking sweeps a blade in a ~140° arc toward the
+  direction you're facing, with a fading slash trail behind it
+- **Goblin lunge**: goblins dart toward you and back when they attack
+- **Hit flash**: anything that takes damage flashes white
+
 ## How the rendering works
 
 The world is drawn into an RGB pixel buffer, then presented with the

@@ -20,6 +20,16 @@ pub const MONSTER_AGGRO_RANGE: f64 = 8.0;
 /// Duration of the white hit-flash effect, in seconds.
 pub const HIT_FLASH_TIME: f64 = 0.15;
 
+/// Duration of the player's sword-swing animation, in seconds.
+pub const ATTACK_ANIM_TIME: f64 = 0.18;
+
+/// Duration of a monster's attack lunge, in seconds.
+pub const MONSTER_LUNGE_TIME: f64 = 0.15;
+
+/// Walk cycle advance rate, in phase units per second. One full
+/// two-frame cycle takes 2 / WALK_PHASE_RATE seconds.
+pub const WALK_PHASE_RATE: f64 = 10.0;
+
 pub struct Entity {
     /// Position in tile coordinates (fractional for smooth movement).
     pub x: f64,
@@ -34,38 +44,22 @@ pub struct Entity {
     pub gold_value: u32,
     /// Monster AI: whether it has noticed the player.
     pub aggro: bool,
+    /// Last movement direction (unit vector); drives attack swings.
+    pub facing_x: f64,
+    pub facing_y: f64,
+    /// Locked direction of the current sword swing.
+    pub swing_x: f64,
+    pub swing_y: f64,
+    /// Remaining attack animation time (sword swing / monster lunge).
+    pub attack_anim: f64,
+    /// Walk cycle phase; advances while moving, resets when idle.
+    pub walk_phase: f64,
+    /// Whether the entity actually moved this tick.
+    pub moving: bool,
 }
 
 impl Entity {
-    pub fn player(x: f64, y: f64) -> Self {
-        Self {
-            x,
-            y,
-            hp: 100,
-            max_hp: 100,
-            attack_cooldown: 0.0,
-            alive: true,
-            flash: 0.0,
-            gold_value: 0,
-            aggro: false,
-        }
-    }
-
-    pub fn monster(x: f64, y: f64) -> Self {
-        Self {
-            x,
-            y,
-            hp: 50,
-            max_hp: 50,
-            attack_cooldown: 0.0,
-            alive: true,
-            flash: 0.0,
-            gold_value: 0,
-            aggro: false,
-        }
-    }
-
-    pub fn gold(x: f64, y: f64, value: u32) -> Self {
+    fn base(x: f64, y: f64) -> Self {
         Self {
             x,
             y,
@@ -74,8 +68,38 @@ impl Entity {
             attack_cooldown: 0.0,
             alive: true,
             flash: 0.0,
-            gold_value: value,
+            gold_value: 0,
             aggro: false,
+            facing_x: 0.0,
+            facing_y: 1.0,
+            swing_x: 0.0,
+            swing_y: 1.0,
+            attack_anim: 0.0,
+            walk_phase: 0.0,
+            moving: false,
+        }
+    }
+
+    pub fn player(x: f64, y: f64) -> Self {
+        Self {
+            hp: 100,
+            max_hp: 100,
+            ..Self::base(x, y)
+        }
+    }
+
+    pub fn monster(x: f64, y: f64) -> Self {
+        Self {
+            hp: 50,
+            max_hp: 50,
+            ..Self::base(x, y)
+        }
+    }
+
+    pub fn gold(x: f64, y: f64, value: u32) -> Self {
+        Self {
+            gold_value: value,
+            ..Self::base(x, y)
         }
     }
 

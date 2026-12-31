@@ -8,6 +8,7 @@ use ratatui::{
     Frame,
 };
 
+use crate::entity::{Entity, ATTACK_ANIM_TIME, MONSTER_LUNGE_TIME};
 use crate::game::{Game, GameState};
 use crate::gfx::{present, Canvas, Rgb, Sprite};
 use crate::map::{Map, Tile, MAP_HEIGHT, MAP_WIDTH};
@@ -95,29 +96,95 @@ fn draw_map(canvas: &mut Canvas, map: &Map) {
 fn draw_entities(canvas: &mut Canvas, game: &Game) {
     let gold = gold_sprite();
     let monster = monster_sprite();
-    let player = player_sprite();
+    let player_stand = player_sprite();
+    let player_step = player_sprite_step();
 
     for item in &game.items {
         if item.alive {
-            blit_centered(canvas, &gold, item.x, item.y, None);
+            blit_centered(canvas, &gold, item.x, item.y, 0, 0, None);
         }
     }
     for m in &game.monsters {
-        if m.alive {
-            let tint = if m.flash > 0.0 { Some(FLASH) } else { None };
-            blit_centered(canvas, &monster, m.x, m.y, tint);
+        if !m.alive {
+            continue;
         }
+        let tint = if m.flash > 0.0 { Some(FLASH) } else { None };
+        // Attack lunge: dart towards the player and back.
+        let (mut ox, mut oy) = (0, 0);
+        if m.attack_anim > 0.0 {
+            let t = 1.0 - m.attack_anim / MONSTER_LUNGE_TIME;
+            let lunge = (t * std::f64::consts::PI).sin() * 2.0;
+            let dx = game.player.x - m.x;
+            let dy = game.player.y - m.y;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len > 0.0 {
+                ox = (dx / len * lunge).round() as i32;
+                oy = (dy / len * lunge).round() as i32;
+            }
+        }
+        blit_centered(canvas, &monster, m.x, m.y, ox, oy, tint);
     }
     if game.player.alive {
-        let tint = if game.player.flash > 0.0 { Some(FLASH) } else { None };
-        blit_centered(canvas, &player, game.player.x, game.player.y, tint);
+        let p = &game.player;
+        let tint = if p.flash > 0.0 { Some(FLASH) } else { None };
+        // Two-frame walk cycle; the passing frame bobs up one pixel.
+        let step = p.moving && (p.walk_phase % 2.0) >= 1.0;
+        let (sprite, bob) = if step {
+            (&player_step, -1)
+        } else {
+            (&player_stand, 0)
+        };
+        blit_centered(canvas, sprite, p.x, p.y, 0, bob, tint);
+        draw_sword_swing(canvas, p);
     }
 }
 
-/// Blit a sprite centered on a position given in tile coordinates.
-fn blit_centered(canvas: &mut Canvas, sprite: &Sprite, tx: f64, ty: f64, tint: Option<Rgb>) {
-    let cx = (tx * TILE_PX as f64).round() as i32;
-    let cy = (ty * TILE_PX as f64).round() as i32;
+/// Draw the player's sword swing: a blade sweeping in an arc around the
+/// locked swing direction, with a fading slash trail behind it.
+fn draw_sword_swing(canvas: &mut Canvas, p: &Entity) {
+    if p.attack_anim <= 0.0 {
+        return;
+    }
+    let t = 1.0 - p.attack_anim / ATTACK_ANIM_TIME; // 0..1 progress
+    let base = p.swing_y.atan2(p.swing_x);
+    const SWEEP: f64 = 2.4; // total arc in radians (~140 degrees)
+    let angle = base - SWEEP / 2.0 + SWEEP * t;
+
+    let cx = p.x * TILE_PX as f64;
+    let cy = p.y * TILE_PX as f64;
+
+    // Slash trail: fading arc pixels behind the blade.
+    for (k, color) in SWORD_TRAIL.iter().enumerate() {
+        let a = angle - (k as f64 + 1.0) * 0.16;
+        let px = (cx + a.cos() * 6.0).round() as i32;
+        let py = (cy + a.sin() * 6.0).round() as i32;
+        canvas.set(px, py, *color);
+    }
+    // Blade: a short line pointing along the swing angle.
+    for r in 2..=6 {
+        let px = (cx + angle.cos() * r as f64).round() as i32;
+        let py = (cy + angle.sin() * r as f64).round() as i32;
+        canvas.set(px, py, BLADE);
+    }
+    // Hilt, one pixel out from the player's center.
+    let hx = (cx + angle.cos()).round() as i32;
+    let hy = (cy + angle.sin()).round() as i32;
+    canvas.set(hx, hy, HILT);
+}
+
+/// Blit a sprite centered on a position given in tile coordinates,
+/// with an additional pixel offset (walk bob, attack lunge).
+fn blit_centered(
+    canvas: &mut Canvas,
+    sprite: &Sprite,
+    tx: f64,
+    ty: f64,
+    off_x: i32,
+    off_y: i32,
+    tint: Option<Rgb>,
+) {
+    let cx = (tx * TILE_PX as f64).round() as i32 + off_x;
+    let cy = (ty * TILE_PX as f64).round() as i32 + off_y;
     canvas.blit(sprite, cx - sprite.w / 2, cy - sprite.h / 2, tint);
 }
 
@@ -394,18 +461,7 @@ mod tests {
         for y in 0..canvas.h {
             let mut row = String::new();
             for x in 0..canvas.w {
-                row.push(match canvas.get(x, y) {
-                    WALL => '#',
-                    WALL_TOP => '=',
-                    WALL_BOTTOM => 'v',
-                    FLOOR_A | FLOOR_B => ' ',
-                    FLOOR_SPECK => '.',
-                    PLAYER_HAIR | PLAYER_FACE | PLAYER_TUNIC | PLAYER_LEGS => 'P',
-                    MONSTER_BODY | MONSTER_EYES => 'M',
-                    GOLD | GOLD_SPARKLE => 'G',
-                    Rgb::BLACK => '!',
-                    _ => '?',
-                });
+                row.push(pixel_char(canvas.get(x, y)));
             }
             out.push_str(&row);
             out.push('\n');
@@ -415,5 +471,105 @@ mod tests {
         assert!(!out.contains('!'), "undrawn pixel in canvas");
         assert!(out.contains('P'), "player not visible");
         assert!(out.contains('M'), "no monster visible");
+    }
+
+    fn pixel_char(c: Rgb) -> char {
+        if c == BLADE {
+            return 'B';
+        }
+        if c == HILT {
+            return 'H';
+        }
+        if let Some(i) = SWORD_TRAIL.iter().position(|&t| t == c) {
+            return char::from(b'1' + i as u8);
+        }
+        match c {
+            WALL => '#',
+            WALL_TOP => '=',
+            WALL_BOTTOM => 'v',
+            FLOOR_A | FLOOR_B => ' ',
+            FLOOR_SPECK => '.',
+            PLAYER_HAIR | PLAYER_FACE | PLAYER_TUNIC | PLAYER_LEGS => 'P',
+            MONSTER_BODY | MONSTER_EYES => 'M',
+            GOLD | GOLD_SPARKLE => 'G',
+            Rgb::BLACK => '!',
+            _ => '?',
+        }
+    }
+
+    fn blade_pixels(game: &Game) -> Vec<(i32, i32)> {
+        let mut canvas = Canvas::new(
+            MAP_WIDTH as i32 * TILE_PX,
+            MAP_HEIGHT as i32 * TILE_PX,
+        );
+        draw_map(&mut canvas, &game.map);
+        draw_entities(&mut canvas, game);
+        let mut out = Vec::new();
+        for y in 0..canvas.h {
+            for x in 0..canvas.w {
+                if canvas.get(x, y) == BLADE {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn swing_sweeps_blade_across_arc() {
+        let mut game = Game::new();
+        game.player.swing_x = 1.0;
+        game.player.swing_y = 0.0;
+
+        game.player.attack_anim = ATTACK_ANIM_TIME; // t = 0 (swing start)
+        let start = blade_pixels(&game);
+        game.player.attack_anim = ATTACK_ANIM_TIME * 0.01; // t ~ 1 (swing end)
+        let end = blade_pixels(&game);
+
+        assert!(!start.is_empty(), "blade should be visible at swing start");
+        assert!(!end.is_empty(), "blade should be visible at swing end");
+        assert_ne!(start, end, "blade should move during the swing");
+
+        // Facing right: the swing starts above the player and ends below.
+        let cy = (game.player.y * TILE_PX as f64).round() as i32;
+        assert!(start.iter().all(|&(_, y)| y < cy), "swing should start high");
+        assert!(end.iter().all(|&(_, y)| y > cy), "swing should end low");
+    }
+
+    #[test]
+    fn no_sword_pixels_when_idle() {
+        let game = Game::new();
+        assert!(blade_pixels(&game).is_empty());
+    }
+
+    /// Prints the sword swing at five points in the arc so the animation
+    /// can be eyeballed in `cargo test -- --nocapture` output.
+    #[test]
+    fn print_swing_preview() {
+        let mut game = Game::new();
+        game.player.swing_x = 1.0;
+        game.player.swing_y = 0.0;
+        let cx = (game.player.x * TILE_PX as f64).round() as i32;
+        let cy = (game.player.y * TILE_PX as f64).round() as i32;
+
+        for step in 0..5 {
+            let t = step as f64 / 4.0 * 0.98;
+            game.player.attack_anim = ATTACK_ANIM_TIME * (1.0 - t);
+            let mut canvas = Canvas::new(
+                MAP_WIDTH as i32 * TILE_PX,
+                MAP_HEIGHT as i32 * TILE_PX,
+            );
+            draw_map(&mut canvas, &game.map);
+            draw_entities(&mut canvas, &game);
+
+            println!("\n--- swing t={t:.2} (B=blade H=hilt 1-5=trail) ---");
+            for y in (cy - 8)..(cy + 8) {
+                let mut row = String::new();
+                for x in (cx - 6)..(cx + 14) {
+                    row.push(pixel_char(canvas.get(x, y)));
+                }
+                println!("{row}");
+            }
+        }
     }
 }

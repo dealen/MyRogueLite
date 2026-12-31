@@ -34,10 +34,30 @@ pub const MONSTER_EYES: Rgb = Rgb(255, 60, 60);
 pub const GOLD: Rgb = Rgb(255, 210, 60);
 pub const GOLD_SPARKLE: Rgb = Rgb(255, 255, 200);
 
+// Sword swing colors
+pub const BLADE: Rgb = Rgb(240, 240, 250);
+pub const HILT: Rgb = Rgb(220, 170, 90);
+/// Slash trail, brightest (closest to the blade) first.
+pub const SWORD_TRAIL: [Rgb; 5] = [
+    Rgb(160, 210, 255),
+    Rgb(110, 160, 220),
+    Rgb(70, 110, 170),
+    Rgb(45, 70, 120),
+    Rgb(30, 45, 80),
+];
+
 // -- Sprites ----------------------------------------------------------------
+
+const PLAYER_PALETTE: [(char, Rgb); 4] = [
+    ('h', PLAYER_HAIR),
+    ('f', PLAYER_FACE),
+    ('b', PLAYER_TUNIC),
+    ('l', PLAYER_LEGS),
+];
 
 /// The player: a little knight. 4x5 pixels, legs overlap the tile below
 /// slightly so he looks like he is standing on the ground.
+/// This is the standing / legs-apart frame of the walk cycle.
 pub fn player_sprite() -> Sprite {
     Sprite::from_art(
         &[
@@ -47,12 +67,22 @@ pub fn player_sprite() -> Sprite {
             ".bb.",
             ".l.l",
         ],
+        &PLAYER_PALETTE,
+    )
+}
+
+/// Passing frame of the walk cycle: legs together. Rendered one pixel
+/// higher than the standing frame to create a walking bob.
+pub fn player_sprite_step() -> Sprite {
+    Sprite::from_art(
         &[
-            ('h', PLAYER_HAIR),
-            ('f', PLAYER_FACE),
-            ('b', PLAYER_TUNIC),
-            ('l', PLAYER_LEGS),
+            ".hh.",
+            ".ff.",
+            "bbbb",
+            ".bb.",
+            ".ll.",
         ],
+        &PLAYER_PALETTE,
     )
 }
 

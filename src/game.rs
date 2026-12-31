@@ -90,8 +90,10 @@ impl Game {
         }
 
         self.player.flash = (self.player.flash - dt_secs).max(0.0);
+        self.player.attack_anim = (self.player.attack_anim - dt_secs).max(0.0);
         for m in &mut self.monsters {
             m.flash = (m.flash - dt_secs).max(0.0);
+            m.attack_anim = (m.attack_anim - dt_secs).max(0.0);
         }
     }
 
@@ -129,9 +131,22 @@ impl Game {
             dy *= inv;
         }
 
+        let (ox, oy) = (self.player.x, self.player.y);
         if dx != 0.0 || dy != 0.0 {
+            // Face the input direction even when a wall blocks the move.
+            self.player.facing_x = dx;
+            self.player.facing_y = dy;
             let speed = PLAYER_SPEED * dt;
             self.player.try_move(dx * speed, dy * speed, &self.map);
+        }
+
+        // The walk cycle advances only on actual displacement.
+        self.player.moving =
+            (self.player.x - ox).abs() > 1e-9 || (self.player.y - oy).abs() > 1e-9;
+        if self.player.moving {
+            self.player.walk_phase += dt * WALK_PHASE_RATE;
+        } else {
+            self.player.walk_phase = 0.0;
         }
 
         if self.player.attack_cooldown > 0.0 {
@@ -145,6 +160,9 @@ impl Game {
 
     fn player_attack(&mut self) {
         self.player.attack_cooldown = PLAYER_ATTACK_COOLDOWN;
+        self.player.attack_anim = ATTACK_ANIM_TIME;
+        self.player.swing_x = self.player.facing_x;
+        self.player.swing_y = self.player.facing_y;
 
         let player_x = self.player.x;
         let player_y = self.player.y;
@@ -212,6 +230,7 @@ impl Game {
                 }
             } else if monster.attack_cooldown <= 0.0 {
                 monster.attack_cooldown = MONSTER_ATTACK_COOLDOWN;
+                monster.attack_anim = MONSTER_LUNGE_TIME;
                 player_damaged = true;
             }
         }
@@ -412,5 +431,52 @@ mod tests {
         let dy = game.monsters[0].y - game.monsters[1].y;
         let dist = (dx * dx + dy * dy).sqrt();
         assert!(dist > 0.4, "monsters should push apart, got {dist}");
+    }
+
+    #[test]
+    fn walk_phase_advances_only_when_moving() {
+        let mut game = Game::new();
+
+        for _ in 0..5 {
+            game.input.move_right = true;
+            game.update(FRAME_TIME);
+            game.input.end_frame();
+        }
+        assert!(game.player.moving, "player should be in walking state");
+        assert!(game.player.walk_phase > 0.0);
+        assert!(game.player.facing_x > 0.0, "player should face right");
+
+        game.update(FRAME_TIME);
+        assert!(!game.player.moving);
+        assert_eq!(game.player.walk_phase, 0.0, "idle resets the walk cycle");
+    }
+
+    #[test]
+    fn attack_triggers_swing_animation() {
+        let mut game = Game::new();
+        game.input.attack = true;
+        game.update(FRAME_TIME);
+        game.input.end_frame();
+
+        assert!(game.player.attack_anim > 0.0);
+        assert_eq!(game.player.swing_y, 1.0, "swing locks to facing (down)");
+
+        for _ in 0..30 {
+            game.update(FRAME_TIME);
+        }
+        assert_eq!(game.player.attack_anim, 0.0, "swing should finish");
+    }
+
+    #[test]
+    fn monster_attack_triggers_lunge() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        game.monsters
+            .push(Entity::monster(game.player.x + 1.0, game.player.y));
+
+        game.update(FRAME_TIME);
+
+        assert!(game.monsters[0].attack_anim > 0.0);
+        assert!(game.player.hp < game.player.max_hp);
     }
 }
