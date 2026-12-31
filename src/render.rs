@@ -1,4 +1,4 @@
-//! Rendering: draw the game state to the terminal.
+//! Rendering: pixel-art world canvas, half-block presentation, and HUD.
 
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -9,21 +9,44 @@ use ratatui::{
 };
 
 use crate::game::{Game, GameState};
-use crate::map::{Tile, MAP_HEIGHT, MAP_WIDTH};
+use crate::gfx::{present, Canvas, Rgb, Sprite};
+use crate::map::{Map, Tile, MAP_HEIGHT, MAP_WIDTH};
+use crate::sprites::*;
 
-pub fn render(f: &mut Frame, game: &Game) {
+const HUD_HEIGHT: u16 = 3;
+const HUD_BG: Color = Color::Rgb(14, 14, 22);
+const TEXT: Color = Color::Rgb(200, 200, 216);
+const TEXT_DIM: Color = Color::Rgb(110, 110, 132);
+
+pub fn render(f: &mut Frame, game: &mut Game) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(MAP_HEIGHT as u16 + 2), // Map + borders
-            Constraint::Min(3),                         // HUD
-        ])
+        .constraints([Constraint::Min(1), Constraint::Length(HUD_HEIGHT)])
         .split(f.area());
 
-    render_map(f, game, chunks[0]);
-    render_hud(f, game, chunks[1]);
+    let map_area = chunks[0];
+    let hud_area = chunks[1];
 
-    // Game over overlays
+    // Draw the whole world into a pixel canvas.
+    let mut canvas = Canvas::new(
+        MAP_WIDTH as i32 * TILE_PX,
+        MAP_HEIGHT as i32 * TILE_PX,
+    );
+    draw_map(&mut canvas, &game.map);
+    draw_entities(&mut canvas, game);
+
+    // Camera follows the player, then blit the visible region.
+    update_camera(game, map_area);
+    present(
+        &canvas,
+        game.cam_x.round() as i32,
+        game.cam_y.round() as i32,
+        map_area,
+        f.buffer_mut(),
+    );
+
+    render_hud(f, game, hud_area);
+
     match game.state {
         GameState::Won => render_game_over(f, game, true),
         GameState::Lost => render_game_over(f, game, false),
@@ -31,171 +54,215 @@ pub fn render(f: &mut Frame, game: &Game) {
     }
 }
 
-fn render_map(f: &mut Frame, game: &Game, area: Rect) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+// -- World ------------------------------------------------------------------
 
-    // Calculate offset to center map if terminal is larger
-    let offset_x = inner.width.saturating_sub(MAP_WIDTH as u16) / 2;
-    let offset_y = inner.height.saturating_sub(MAP_HEIGHT as u16) / 2;
-
-    let buf = f.buffer_mut();
-
-    // Draw tiles
-    for y in 0..MAP_HEIGHT {
-        for x in 0..MAP_WIDTH {
-            let tile = game.map.get(x, y);
-            let (ch, color) = match tile {
-                Tile::Wall => ('#', Color::DarkGray),
-                Tile::Floor => ('.', Color::Rgb(40, 40, 60)),
-            };
-            let px = inner.x + offset_x + x as u16;
-            let py = inner.y + offset_y + y as u16;
-            if px < inner.x + inner.width && py < inner.y + inner.height {
-                buf[(px, py)].set_char(ch).set_style(Style::default().fg(color));
+fn draw_map(canvas: &mut Canvas, map: &Map) {
+    for ty in 0..MAP_HEIGHT as i32 {
+        for tx in 0..MAP_WIDTH as i32 {
+            let px = tx * TILE_PX;
+            let py = ty * TILE_PX;
+            match map.get(tx as usize, ty as usize) {
+                Tile::Floor => {
+                    let base = if (tx + ty) % 2 == 0 { FLOOR_A } else { FLOOR_B };
+                    canvas.fill_rect(px, py, TILE_PX, TILE_PX, base);
+                    // Deterministic speckle so the floor has texture but
+                    // never flickers between frames.
+                    let h = hash(tx, ty);
+                    if h % 5 == 0 {
+                        canvas.set(
+                            px + (h % 4) as i32,
+                            py + ((h / 4) % 4) as i32,
+                            FLOOR_SPECK,
+                        );
+                    }
+                }
+                Tile::Wall => {
+                    canvas.fill_rect(px, py, TILE_PX, TILE_PX, WALL);
+                    // Fake depth: lit cap where the wall faces open floor
+                    // to the north, shadow where it meets floor to the south.
+                    if map.get(tx as usize, (ty - 1) as usize) == Tile::Floor {
+                        canvas.fill_rect(px, py, TILE_PX, 1, WALL_TOP);
+                    }
+                    if map.get(tx as usize, (ty + 1) as usize) == Tile::Floor {
+                        canvas.fill_rect(px, py + TILE_PX - 1, TILE_PX, 1, WALL_BOTTOM);
+                    }
+                }
             }
         }
     }
+}
 
-    // Draw items (gold)
+fn draw_entities(canvas: &mut Canvas, game: &Game) {
+    let gold = gold_sprite();
+    let monster = monster_sprite();
+    let player = player_sprite();
+
     for item in &game.items {
-        if !item.alive {
-            continue;
+        if item.alive {
+            blit_centered(canvas, &gold, item.x, item.y, None);
         }
-        draw_entity(buf, inner, offset_x, offset_y, item.x, item.y, '$', Color::Yellow);
     }
-
-    // Draw monsters
-    for monster in &game.monsters {
-        if !monster.alive {
-            continue;
+    for m in &game.monsters {
+        if m.alive {
+            let tint = if m.flash > 0.0 { Some(FLASH) } else { None };
+            blit_centered(canvas, &monster, m.x, m.y, tint);
         }
-        let color = if monster.aggro { Color::Red } else { Color::Magenta };
-        draw_entity(buf, inner, offset_x, offset_y, monster.x, monster.y, 'M', color);
     }
-
-    // Draw player
     if game.player.alive {
-        draw_entity(
-            buf,
-            inner,
-            offset_x,
-            offset_y,
-            game.player.x,
-            game.player.y,
-            '@',
-            Color::Cyan,
-        );
+        let tint = if game.player.flash > 0.0 { Some(FLASH) } else { None };
+        blit_centered(canvas, &player, game.player.x, game.player.y, tint);
     }
 }
 
-fn draw_entity(
-    buf: &mut ratatui::buffer::Buffer,
-    inner: Rect,
-    offset_x: u16,
-    offset_y: u16,
-    x: f64,
-    y: f64,
-    ch: char,
-    color: Color,
-) {
-    let px = inner.x + offset_x + x as u16;
-    let py = inner.y + offset_y + y as u16;
-    if px < inner.x + inner.width && py < inner.y + inner.height {
-        buf[(px, py)]
-            .set_char(ch)
-            .set_style(Style::default().fg(color).add_modifier(Modifier::BOLD));
+/// Blit a sprite centered on a position given in tile coordinates.
+fn blit_centered(canvas: &mut Canvas, sprite: &Sprite, tx: f64, ty: f64, tint: Option<Rgb>) {
+    let cx = (tx * TILE_PX as f64).round() as i32;
+    let cy = (ty * TILE_PX as f64).round() as i32;
+    canvas.blit(sprite, cx - sprite.w / 2, cy - sprite.h / 2, tint);
+}
+
+fn update_camera(game: &mut Game, area: Rect) {
+    let view_w = area.width as f64;
+    let view_h = area.height as f64 * 2.0;
+    let map_w = (MAP_WIDTH as i32 * TILE_PX) as f64;
+    let map_h = (MAP_HEIGHT as i32 * TILE_PX) as f64;
+
+    let px = game.player.x * TILE_PX as f64;
+    let py = game.player.y * TILE_PX as f64;
+
+    let target_x = if map_w <= view_w {
+        (map_w - view_w) / 2.0
+    } else {
+        (px - view_w / 2.0).clamp(0.0, map_w - view_w)
+    };
+    let target_y = if map_h <= view_h {
+        (map_h - view_h) / 2.0
+    } else {
+        (py - view_h / 2.0).clamp(0.0, map_h - view_h)
+    };
+
+    if !game.cam_ready {
+        game.cam_x = target_x;
+        game.cam_y = target_y;
+        game.cam_ready = true;
+    } else {
+        // Smooth follow; the game runs at a fixed 60 FPS so a per-frame
+        // lerp is fine here.
+        game.cam_x += (target_x - game.cam_x) * 0.25;
+        game.cam_y += (target_y - game.cam_y) * 0.25;
     }
 }
+
+fn hash(x: i32, y: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5bd1e995);
+    h ^ (h >> 15)
+}
+
+// -- HUD --------------------------------------------------------------------
 
 fn render_hud(f: &mut Frame, game: &Game, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
         .split(area);
 
-    // Stats line
-    let hp_pct = game.player.hp as f64 / game.player.max_hp as f64;
-    let hp_color = if hp_pct > 0.5 {
-        Color::Green
-    } else if hp_pct > 0.25 {
-        Color::Yellow
+    let base = Style::default().bg(HUD_BG);
+
+    // Line 1: HP bar + gold + kills + monsters left.
+    let hp_ratio = game.player.hp as f64 / game.player.max_hp as f64;
+    let bar_width = 20;
+    let filled = (hp_ratio * bar_width as f64).round() as usize;
+    let hp_color = if hp_ratio > 0.5 {
+        Color::Rgb(80, 220, 120)
+    } else if hp_ratio > 0.25 {
+        Color::Rgb(240, 200, 60)
     } else {
-        Color::Red
+        Color::Rgb(240, 80, 80)
     };
+    let monsters_left = game.monsters.iter().filter(|m| m.alive).count();
 
     let stats = Line::from(vec![
-        Span::styled(" HP: ", Style::default().fg(Color::White)),
+        Span::styled(" HP ", base.fg(TEXT_DIM)),
+        Span::styled("█".repeat(filled), base.fg(hp_color)),
         Span::styled(
-            format!("{}/{}", game.player.hp, game.player.max_hp),
-            Style::default().fg(hp_color).add_modifier(Modifier::BOLD),
+            "░".repeat(bar_width - filled),
+            base.fg(Color::Rgb(55, 55, 75)),
         ),
-        Span::raw("  "),
-        Span::styled("Gold: ", Style::default().fg(Color::White)),
         Span::styled(
-            format!("{}", game.gold),
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            format!(" {:>3}/{:<3}", game.player.hp, game.player.max_hp),
+            base.fg(TEXT),
         ),
+        Span::raw("   "),
+        Span::styled("◆ ", base.fg(GOLD.to_color())),
+        Span::styled(format!("{:<5}", game.gold), base.fg(Color::Rgb(255, 230, 140))),
         Span::raw("  "),
-        Span::styled("Kills: ", Style::default().fg(Color::White)),
-        Span::styled(
-            format!("{}", game.kills),
-            Style::default().fg(Color::Red),
-        ),
+        Span::styled("☠ ", base.fg(Color::Rgb(255, 90, 90))),
+        Span::styled(format!("{:<4}", game.kills), base.fg(TEXT)),
         Span::raw("  "),
         Span::styled(
-            format!("Monsters left: {}", game.monsters.iter().filter(|m| m.alive).count()),
-            Style::default().fg(Color::Magenta),
+            format!("Goblins left: {}", monsters_left),
+            base.fg(Color::Rgb(140, 240, 160)),
         ),
     ]);
+    f.render_widget(Paragraph::new(stats).style(base), chunks[0]);
 
-    let stats_widget = Paragraph::new(stats);
-    f.render_widget(stats_widget, chunks[0]);
-
-    // Message line
+    // Line 2: message log.
     if game.message_timer > 0.0 {
-        let msg = Paragraph::new(game.message.as_str())
-            .style(Style::default().fg(Color::Gray));
-        f.render_widget(msg, chunks[1]);
+        f.render_widget(
+            Paragraph::new(game.message.as_str())
+                .style(base.fg(TEXT_DIM).add_modifier(Modifier::ITALIC)),
+            chunks[1],
+        );
     }
+
+    // Line 3: controls hint.
+    f.render_widget(
+        Paragraph::new("WASD / arrows move  ·  SPACE attack  ·  Q quit").style(base.fg(Color::Rgb(70, 70, 92))),
+        chunks[2],
+    );
 }
 
 fn render_game_over(f: &mut Frame, game: &Game, won: bool) {
     let area = f.area();
-    let popup = centered_rect(50, 30, area);
+    let popup = centered_rect(50, 40, area);
 
     let (title, color) = if won {
-        (" Victory! ", Color::Green)
+        (" Victory! ", Color::Rgb(80, 220, 120))
     } else {
-        (" Game Over ", Color::Red)
+        (" Game Over ", Color::Rgb(240, 80, 80))
     };
 
     let block = Block::default()
         .title(title)
         .title_style(Style::default().fg(color).add_modifier(Modifier::BOLD))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(color));
+        .border_style(Style::default().fg(color))
+        .style(Style::default().bg(Color::Rgb(10, 10, 18)));
 
     let text = if won {
         format!(
-            "You cleared the dungeon!\n\nGold: {}\nKills: {}\nTime: {:.1}s\n\nPress Q to quit",
+            "You cleared the dungeon!\n\n◆ Gold: {}\n☠ Kills: {}\nTime: {:.1}s\n\nPress Q to quit",
             game.gold, game.kills, game.elapsed
         )
     } else {
         format!(
-            "You died!\n\nGold: {}\nKills: {}\nTime: {:.1}s\n\nPress Q to quit",
+            "You died!\n\n◆ Gold: {}\n☠ Kills: {}\nTime: {:.1}s\n\nPress Q to quit",
             game.gold, game.kills, game.elapsed
         )
     };
 
-    let paragraph = Paragraph::new(text)
-        .block(block)
-        .style(Style::default().fg(Color::White));
-
-    f.render_widget(paragraph, popup);
+    f.render_widget(
+        Paragraph::new(text)
+            .block(block)
+            .style(Style::default().fg(TEXT).bg(Color::Rgb(10, 10, 18))),
+        popup,
+    );
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -216,4 +283,137 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup_layout[1])[1]
+}
+
+// -- Tests ------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn draw_frame(width: u16, height: u16) -> Terminal<TestBackend> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut game = Game::new();
+        terminal.draw(|f| render(f, &mut game)).unwrap();
+        terminal
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    #[test]
+    fn renders_half_blocks_and_hud() {
+        let terminal = draw_frame(100, 30);
+        let text = buffer_text(&terminal);
+        assert!(text.contains('▀'), "expected half-block pixels");
+        assert!(text.contains("HP"), "expected HP bar in HUD");
+        assert!(text.contains("WASD"), "expected controls hint");
+    }
+
+    #[test]
+    fn renders_tiny_terminal_without_panicking() {
+        draw_frame(15, 5);
+        draw_frame(8, 3);
+    }
+
+    #[test]
+    fn renders_large_terminal_without_panicking() {
+        draw_frame(220, 70);
+    }
+
+    /// Drives the real game loop (input -> fixed update -> render) for
+    /// 120 frames, the same way main.rs does, and checks the world moves.
+    #[test]
+    fn simulates_120_frames_end_to_end() {
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut game = Game::new();
+
+        let start_x = game.player.x;
+
+        for frame in 0..120 {
+            // Hold "move right" for the first second, then idle.
+            if frame < 60 {
+                game.input.move_right = true;
+            }
+            game.update(crate::FRAME_TIME);
+            game.input.end_frame();
+            terminal.draw(|f| render(f, &mut game)).unwrap();
+        }
+
+        assert!(game.player.x > start_x, "player should have moved");
+        assert!(game.cam_ready, "camera should be initialized");
+        assert!(game.elapsed >= 1.9, "two seconds of game time should pass");
+
+        let text = buffer_text(&terminal);
+        assert!(text.contains('▀'), "frames should render half blocks");
+        assert!(text.contains("HP"), "HUD should still render");
+    }
+
+    #[test]
+    fn player_sprite_is_drawn_at_player_position() {
+        let game = Game::new();
+        let mut canvas = Canvas::new(
+            MAP_WIDTH as i32 * TILE_PX,
+            MAP_HEIGHT as i32 * TILE_PX,
+        );
+        draw_map(&mut canvas, &game.map);
+        draw_entities(&mut canvas, &game);
+
+        let cx = (game.player.x * TILE_PX as f64).round() as i32;
+        let cy = (game.player.y * TILE_PX as f64).round() as i32;
+        // Player art row 0 is ".hh." -> hair pixel at offset (1, 0),
+        // sprite top-left is (cx - 2, cy - 2) for a 4x5 sprite.
+        assert_eq!(canvas.get(cx - 2 + 1, cy - 2), PLAYER_HAIR);
+        assert_eq!(canvas.get(cx - 2 + 1, cy - 2 + 1), PLAYER_FACE);
+    }
+
+    /// Renders the whole world canvas as text so the pixel art can be
+    /// eyeballed in `cargo test -- --nocapture` output.
+    #[test]
+    fn print_world_preview() {
+        let game = Game::new();
+        let mut canvas = Canvas::new(
+            MAP_WIDTH as i32 * TILE_PX,
+            MAP_HEIGHT as i32 * TILE_PX,
+        );
+        draw_map(&mut canvas, &game.map);
+        draw_entities(&mut canvas, &game);
+
+        let mut out = String::new();
+        for y in 0..canvas.h {
+            let mut row = String::new();
+            for x in 0..canvas.w {
+                row.push(match canvas.get(x, y) {
+                    WALL => '#',
+                    WALL_TOP => '=',
+                    WALL_BOTTOM => 'v',
+                    FLOOR_A | FLOOR_B => ' ',
+                    FLOOR_SPECK => '.',
+                    PLAYER_HAIR | PLAYER_FACE | PLAYER_TUNIC | PLAYER_LEGS => 'P',
+                    MONSTER_BODY | MONSTER_EYES => 'M',
+                    GOLD | GOLD_SPARKLE => 'G',
+                    Rgb::BLACK => '!',
+                    _ => '?',
+                });
+            }
+            out.push_str(&row);
+            out.push('\n');
+        }
+        println!("\n{out}");
+        assert!(!out.contains('?'), "unexpected color in canvas");
+        assert!(!out.contains('!'), "undrawn pixel in canvas");
+        assert!(out.contains('P'), "player not visible");
+        assert!(out.contains('M'), "no monster visible");
+    }
 }

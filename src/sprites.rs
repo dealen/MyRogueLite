@@ -1,0 +1,89 @@
+//! Sprite art and the game palette.
+//!
+//! Sprites are defined as ASCII art where each character maps to a color
+//! ('.' is transparent). One map tile is TILE_PX x TILE_PX pixels.
+
+use crate::gfx::{Rgb, Sprite};
+
+/// Size of one map tile in pixels.
+pub const TILE_PX: i32 = 4;
+
+// -- Palette ----------------------------------------------------------------
+
+pub const FLOOR_A: Rgb = Rgb(20, 22, 32);
+pub const FLOOR_B: Rgb = Rgb(25, 27, 40);
+pub const FLOOR_SPECK: Rgb = Rgb(34, 37, 52);
+
+pub const WALL: Rgb = Rgb(62, 66, 86);
+pub const WALL_TOP: Rgb = Rgb(104, 110, 142);
+pub const WALL_BOTTOM: Rgb = Rgb(33, 35, 47);
+
+pub const FLASH: Rgb = Rgb(255, 255, 255);
+
+// Player colors (also matched in tests)
+pub const PLAYER_HAIR: Rgb = Rgb(236, 240, 255);
+pub const PLAYER_FACE: Rgb = Rgb(255, 205, 148);
+pub const PLAYER_TUNIC: Rgb = Rgb(70, 160, 255);
+pub const PLAYER_LEGS: Rgb = Rgb(40, 60, 110);
+
+// Monster colors
+pub const MONSTER_BODY: Rgb = Rgb(90, 200, 120);
+pub const MONSTER_EYES: Rgb = Rgb(255, 60, 60);
+
+// Gold colors
+pub const GOLD: Rgb = Rgb(255, 210, 60);
+pub const GOLD_SPARKLE: Rgb = Rgb(255, 255, 200);
+
+// -- Sprites ----------------------------------------------------------------
+
+/// The player: a little knight. 4x5 pixels, legs overlap the tile below
+/// slightly so he looks like he is standing on the ground.
+pub fn player_sprite() -> Sprite {
+    Sprite::from_art(
+        &[
+            ".hh.",
+            ".ff.",
+            "bbbb",
+            ".bb.",
+            ".l.l",
+        ],
+        &[
+            ('h', PLAYER_HAIR),
+            ('f', PLAYER_FACE),
+            ('b', PLAYER_TUNIC),
+            ('l', PLAYER_LEGS),
+        ],
+    )
+}
+
+/// A goblin: horns, wide head, glowing red eyes.
+pub fn monster_sprite() -> Sprite {
+    Sprite::from_art(
+        &[
+            "g..g",
+            "gggg",
+            "grrg",
+            ".gg.",
+        ],
+        &[
+            ('g', MONSTER_BODY),
+            ('r', MONSTER_EYES),
+        ],
+    )
+}
+
+/// A pile of gold with a sparkle.
+pub fn gold_sprite() -> Sprite {
+    Sprite::from_art(
+        &[
+            "....",
+            ".yy.",
+            "ywwy",
+            ".yy.",
+        ],
+        &[
+            ('y', GOLD),
+            ('w', GOLD_SPARKLE),
+        ],
+    )
+}

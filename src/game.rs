@@ -23,6 +23,11 @@ pub struct Game {
     pub message_timer: f64,
     pub kills: u32,
     pub elapsed: f64,
+    /// Camera top-left corner, in pixel coordinates.
+    pub cam_x: f64,
+    pub cam_y: f64,
+    /// Whether the camera has been snapped to its target at least once.
+    pub cam_ready: bool,
 }
 
 impl Game {
@@ -33,7 +38,7 @@ impl Game {
         let (px, py) = rooms.first().copied().unwrap_or((2, 2));
         let player = Entity::player(px as f64 + 0.5, py as f64 + 0.5);
 
-        // Spawn monsters in other rooms
+        // Spawn monsters in the other rooms
         let mut monsters = Vec::new();
         for (i, (rx, ry)) in rooms.iter().enumerate().skip(1) {
             let count = if i % 3 == 0 { 2 } else { 1 };
@@ -59,23 +64,21 @@ impl Game {
             input: InputState::default(),
             state: GameState::Playing,
             gold: 0,
-            message: String::from("WASD/arrows to move, SPACE to attack, Q to quit"),
+            message: String::from("Slay every goblin in the dungeon!"),
             message_timer: 5.0,
             kills: 0,
             elapsed: 0.0,
+            cam_x: 0.0,
+            cam_y: 0.0,
+            cam_ready: false,
         }
     }
 
-    /// Update game state. Returns false if the game should quit.
-    pub fn update(&mut self, dt: Duration) -> bool {
+    /// Advance the game by one fixed timestep.
+    /// Input is polled by the caller once per rendered frame.
+    pub fn update(&mut self, dt: Duration) {
         let dt_secs = dt.as_secs_f64();
         self.elapsed += dt_secs;
-
-        self.input.poll();
-
-        if self.input.quit {
-            return false;
-        }
 
         match self.state {
             GameState::Playing => self.update_playing(dt_secs),
@@ -86,8 +89,10 @@ impl Game {
             self.message_timer -= dt_secs;
         }
 
-        self.input.clear_movement();
-        true
+        self.player.flash = (self.player.flash - dt_secs).max(0.0);
+        for m in &mut self.monsters {
+            m.flash = (m.flash - dt_secs).max(0.0);
+        }
     }
 
     fn update_playing(&mut self, dt: f64) {
@@ -155,6 +160,7 @@ impl Game {
             if (dx * dx + dy * dy).sqrt() <= PLAYER_ATTACK_RANGE {
                 monster.hp = monster.hp.saturating_sub(PLAYER_ATTACK_DAMAGE);
                 monster.aggro = true;
+                monster.flash = HIT_FLASH_TIME;
                 hit_any = true;
 
                 if monster.hp == 0 {
@@ -167,7 +173,7 @@ impl Game {
         if killed {
             self.kills += 1;
             self.gold += 10;
-            self.set_message("Monster slain! +10 gold");
+            self.set_message("Goblin slain! +10 gold");
         } else if !hit_any {
             self.set_message("You swing at thin air...");
         }
@@ -212,9 +218,54 @@ impl Game {
 
         if player_damaged {
             self.player.hp = self.player.hp.saturating_sub(MONSTER_ATTACK_DAMAGE);
-            self.set_message("Monster hits you! -10 HP");
+            self.player.flash = HIT_FLASH_TIME;
+            self.set_message("A goblin hits you! -10 HP");
             if self.player.hp == 0 {
                 self.player.alive = false;
+            }
+        }
+
+        self.separate_monsters();
+    }
+
+    /// Push overlapping monsters apart so their sprites don't stack.
+    fn separate_monsters(&mut self) {
+        const MIN_DIST: f64 = 0.75;
+        let n = self.monsters.len();
+        let mut push = vec![(0.0_f64, 0.0_f64); n];
+
+        for i in 0..n {
+            if !self.monsters[i].alive {
+                continue;
+            }
+            for j in (i + 1)..n {
+                if !self.monsters[j].alive {
+                    continue;
+                }
+                let dx = self.monsters[j].x - self.monsters[i].x;
+                let dy = self.monsters[j].y - self.monsters[i].y;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist < 0.0001 {
+                    // Exactly stacked: no direction vector, so nudge them
+                    // apart along x and let normal separation take over.
+                    push[i].0 -= 0.05;
+                    push[j].0 += 0.05;
+                } else if dist < MIN_DIST {
+                    let overlap = (MIN_DIST - dist) * 0.5;
+                    let ux = dx / dist * overlap;
+                    let uy = dy / dist * overlap;
+                    push[i].0 -= ux;
+                    push[i].1 -= uy;
+                    push[j].0 += ux;
+                    push[j].1 += uy;
+                }
+            }
+        }
+
+        for i in 0..n {
+            let (px, py) = push[i];
+            if px != 0.0 || py != 0.0 {
+                self.monsters[i].try_move(px, py, &self.map);
             }
         }
     }
@@ -258,5 +309,108 @@ impl Game {
     fn set_message(&mut self, msg: &str) {
         self.message = msg.to_string();
         self.message_timer = 3.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FRAME_TIME;
+
+    #[test]
+    fn attack_damages_adjacent_monster() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        game.monsters
+            .push(Entity::monster(game.player.x + 1.0, game.player.y));
+
+        game.input.attack = true;
+        game.update(FRAME_TIME);
+
+        assert_eq!(game.monsters[0].hp, 50 - PLAYER_ATTACK_DAMAGE);
+        assert!(game.monsters[0].flash > 0.0, "hit flash should trigger");
+        assert!(game.monsters[0].aggro, "hit monster should aggro");
+    }
+
+    #[test]
+    fn out_of_range_attack_misses() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        game.monsters
+            .push(Entity::monster(game.player.x + 5.0, game.player.y));
+
+        game.input.attack = true;
+        game.update(FRAME_TIME);
+
+        assert_eq!(game.monsters[0].hp, 50, "distant monster unharmed");
+    }
+
+    #[test]
+    fn player_moves_when_input_held() {
+        let mut game = Game::new();
+        let start_x = game.player.x;
+
+        for _ in 0..10 {
+            game.input.move_right = true;
+            game.update(FRAME_TIME);
+            game.input.end_frame();
+        }
+
+        assert!(game.player.x > start_x, "player should move right");
+    }
+
+    #[test]
+    fn killing_all_monsters_wins() {
+        let mut game = Game::new();
+        for m in &mut game.monsters {
+            m.alive = false;
+        }
+        game.update(FRAME_TIME);
+        assert!(matches!(game.state, GameState::Won));
+    }
+
+    #[test]
+    fn dead_player_loses() {
+        let mut game = Game::new();
+        game.player.alive = false;
+        game.player.hp = 0;
+        game.update(FRAME_TIME);
+        assert!(matches!(game.state, GameState::Lost));
+    }
+
+    #[test]
+    fn monsters_separate_when_stacked() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        let px = game.player.x;
+        let py = game.player.y;
+        // Two monsters on the player's own tile (guaranteed floor),
+        // exactly stacked.
+        game.monsters.push(Entity::monster(px, py));
+        game.monsters.push(Entity::monster(px, py));
+
+        game.update(FRAME_TIME);
+
+        let dx = game.monsters[0].x - game.monsters[1].x;
+        let dy = game.monsters[0].y - game.monsters[1].y;
+        let dist = (dx * dx + dy * dy).sqrt();
+        assert!(dist > 0.0, "exactly stacked monsters should push apart");
+    }
+
+    #[test]
+    fn nearby_monsters_separate_to_min_distance() {
+        let mut game = Game::new();
+        game.monsters.clear();
+        let px = game.player.x;
+        let py = game.player.y;
+        game.monsters.push(Entity::monster(px + 0.2, py));
+        game.monsters.push(Entity::monster(px - 0.2, py));
+
+        game.update(FRAME_TIME);
+
+        let dx = game.monsters[0].x - game.monsters[1].x;
+        let dy = game.monsters[0].y - game.monsters[1].y;
+        let dist = (dx * dx + dy * dy).sqrt();
+        assert!(dist > 0.4, "monsters should push apart, got {dist}");
     }
 }

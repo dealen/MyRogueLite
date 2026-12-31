@@ -1,14 +1,16 @@
 //! MyRogueLite — a real-time terminal roguelite
 //!
-//! A dungeon crawler inspired by classic Rogue, running at 60 FPS
-//! in your terminal. Explore procedurally generated dungeons,
-//! fight monsters, and gather gold.
+//! A dungeon crawler inspired by classic Rogue, rendered as pixel art
+//! with half-block characters at a fixed 60 FPS. Explore procedurally
+//! generated dungeons, fight goblins, and gather gold.
 
 mod game;
+mod gfx;
+mod input;
 mod map;
 mod entity;
 mod render;
-mod input;
+mod sprites;
 
 use std::io::{self, stdout};
 use std::time::Duration;
@@ -60,16 +62,22 @@ fn run_game(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result
         last_frame = now;
         accumulator += delta;
 
-        // Fixed timestep updates
-        while accumulator >= FRAME_TIME {
-            if !game.update(FRAME_TIME) {
-                return Ok(()); // Game quit
-            }
-            accumulator -= FRAME_TIME;
+        // Input is polled once per rendered frame (not per fixed update)
+        // so fast frames never drop keypresses between updates.
+        game.input.poll();
+        if game.input.quit {
+            return Ok(());
         }
 
+        // Fixed timestep updates
+        while accumulator >= FRAME_TIME {
+            game.update(FRAME_TIME);
+            accumulator -= FRAME_TIME;
+        }
+        game.input.end_frame();
+
         // Render
-        terminal.draw(|f| render::render(f, &game))?;
+        terminal.draw(|f| render::render(f, &mut game))?;
 
         // Sleep to avoid busy-waiting
         let elapsed = last_frame.elapsed();

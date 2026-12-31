@@ -1,9 +1,13 @@
 //! Dungeon map: tiles, procedural generation, collision.
+//!
+//! The map is measured in tiles; each tile renders as TILE_PX x TILE_PX
+//! pixels (see sprites.rs). The map is larger than the screen — the
+//! renderer follows the player with a camera.
 
 use rand::Rng;
 
-pub const MAP_WIDTH: usize = 80;
-pub const MAP_HEIGHT: usize = 40;
+pub const MAP_WIDTH: usize = 40;
+pub const MAP_HEIGHT: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tile {
@@ -82,15 +86,30 @@ impl Map {
     }
 
     /// Generate a dungeon with rooms connected by corridors.
+    /// Retries until a reasonably sized dungeon comes out.
     pub fn generate() -> (Self, Vec<(usize, usize)>) {
+        let mut best: Option<(Self, Vec<(usize, usize)>)> = None;
+        for _ in 0..8 {
+            let (map, rooms) = Self::generate_once();
+            if rooms.len() >= 6 {
+                return (map, rooms);
+            }
+            if best.as_ref().map_or(true, |(_, r)| rooms.len() > r.len()) {
+                best = Some((map, rooms));
+            }
+        }
+        best.unwrap()
+    }
+
+    fn generate_once() -> (Self, Vec<(usize, usize)>) {
         let mut map = Map::new(MAP_WIDTH, MAP_HEIGHT);
         let mut rng = rand::thread_rng();
         let mut rooms: Vec<Rect> = Vec::new();
         let mut room_centers: Vec<(usize, usize)> = Vec::new();
 
-        const MAX_ROOMS: usize = 12;
-        const ROOM_MIN_SIZE: usize = 4;
-        const ROOM_MAX_SIZE: usize = 10;
+        const MAX_ROOMS: usize = 10;
+        const ROOM_MIN_SIZE: usize = 3;
+        const ROOM_MAX_SIZE: usize = 7;
 
         for _ in 0..MAX_ROOMS {
             let w = rng.gen_range(ROOM_MIN_SIZE..=ROOM_MAX_SIZE);
@@ -99,14 +118,12 @@ impl Map {
             let y = rng.gen_range(1..MAP_HEIGHT - h - 1);
             let new_room = Rect::new(x, y, w, h);
 
-            // Check for overlaps
             if rooms.iter().any(|r| r.intersects(&new_room)) {
                 continue;
             }
 
             map.carve_room(&new_room);
 
-            // Connect to previous room
             if let Some(prev_center) = room_centers.last() {
                 let (cx, cy) = new_room.center();
                 map.carve_corridor(*prev_center, (cx, cy));
@@ -131,7 +148,6 @@ impl Map {
         let (mut x, mut y) = from;
         let (tx, ty) = to;
 
-        // Horizontal first, then vertical (L-shaped corridor)
         while x != tx {
             self.set(x, y, Tile::Floor);
             if x < tx {

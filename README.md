@@ -1,17 +1,22 @@
 # MyRogueLite
 
-A real-time terminal roguelite inspired by classic Rogue. Explore procedurally
-generated dungeons, fight monsters, and gather gold — all at 60 FPS in your
-terminal.
+A real-time terminal roguelite inspired by classic Rogue — but rendered as
+**pixel art**, not ASCII. Explore procedurally generated dungeons, fight
+goblins, and gather gold at a fixed 60 FPS.
 
-Built with [Rust](https://www.rust-lang.org/), [ratatui](https://ratatui.rs/),
-and [crossterm](https://github.com/crossterm-rs/crossterm).
+Built with [Rust](https://www.rust-lang.org/),
+[ratatui](https://ratatui.rs/), and
+[crossterm](https://github.com/crossterm-rs/crossterm).
 
 ## Play
 
 ```bash
 cargo run --release
 ```
+
+Any modern terminal with truecolor support works. The camera follows you,
+so the window size just controls how much of the dungeon you can see —
+bigger is better (100x30 or more recommended).
 
 ## Controls
 
@@ -23,29 +28,52 @@ cargo run --release
 
 ## How to play
 
-- **`@`** is you (cyan)
-- **`M`** are monsters (magenta when idle, red when aggro'd)
-- **`$`** is gold
-- **`#`** are walls, **`.`** is floor
+- You are the little **blue knight**
+- **Green goblins** with red eyes want to hit you — they aggro when close
+- **Gold piles** sparkle yellow on the floor
+- Walls have a lit top edge and a dark base for a fake-3D look
 
-Slay every monster in the dungeon to win. Monsters chase you when they get
+Slay every goblin in the dungeon to win. Goblins chase you when they get
 close — keep your distance, strike when they're in range, and grab gold on
-the way. If your HP hits zero, it's game over.
+the way. If your HP hits zero, it's game over. Everything flashes white
+when it takes a hit.
 
-## Tech notes
+## How the rendering works
 
-- Fixed-timestep game loop at 60 FPS (16.67 ms per tick) with an accumulator,
-  so game speed is independent of frame rate.
-- Smooth sub-tile movement: entities use `f64` positions, rendered to the
-  terminal cell grid each frame.
-- Procedural dungeon generation: random rooms connected by L-shaped corridors.
-- Release build uses LTO + `codegen-units = 1` for maximum runtime performance.
+The world is drawn into an RGB pixel buffer, then presented with the
+upper-half-block character `▀`: each terminal cell shows two stacked pixels
+(foreground = top, background = bottom). Because terminal cells are about
+twice as tall as they are wide, the pixels come out roughly square — so
+sprites look like real pixel art and sub-tile movement is actually visible
+at 60 FPS.
+
+- One map tile = 4x4 pixels; sprites are hand-drawn 4x4/4x5 pixel art
+  defined as ASCII art + color palettes in `src/sprites.rs`
+- Fixed-timestep game loop (60 Hz) with an accumulator, so game speed is
+  independent of frame rate
+- Input is polled once per rendered frame so fast frames never drop keys
+- Smoothly following camera, clamped to the map
+- Deterministic floor speckle: texture without flicker
+
+## Project layout
+
+```
+src/main.rs     entry point, terminal setup, game loop
+src/game.rs     game state, combat, monster AI, camera state
+src/map.rs      dungeon generation (rooms + corridors)
+src/entity.rs   entities, movement, collision, combat constants
+src/gfx.rs      pixel canvas, sprites, half-block presenter
+src/sprites.rs  sprite art and color palette
+src/render.rs   world rendering, camera, HUD
+src/input.rs    keyboard handling
+```
 
 ## Roadmap
 
 - [ ] Field of view / fog of war
 - [ ] Multiple dungeon levels with stairs
-- [ ] More monster types (ranged, fast, tanky)
+- [ ] More monster types (ranged, fast, tanky) with bigger sprites
 - [ ] Inventory and equipment (weapons, armor, potions)
 - [ ] Ranged combat (arrows, magic)
+- [ ] Particle effects (hit sparks, gold pickup sparkles)
 - [ ] Sound effects (terminal bell)

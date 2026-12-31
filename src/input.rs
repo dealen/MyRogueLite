@@ -15,9 +15,8 @@ pub struct InputState {
 
 impl InputState {
     /// Poll for pending input events without blocking.
+    /// Called once per rendered frame, before the fixed-timestep updates.
     pub fn poll(&mut self) {
-        self.attack = false; // attack is edge-triggered
-
         while event::poll(Duration::ZERO).unwrap_or(false) {
             if let Ok(Event::Key(KeyEvent {
                 code, modifiers, ..
@@ -45,11 +44,13 @@ impl InputState {
         }
     }
 
-    /// Clear movement flags (called after each update).
-    pub fn clear_movement(&mut self) {
+    /// Clear per-frame state. Called after all fixed updates of a frame,
+    /// so no keypress is lost between updates.
+    pub fn end_frame(&mut self) {
         self.move_up = false;
         self.move_down = false;
         self.move_left = false;
         self.move_right = false;
+        self.attack = false;
     }
 }
