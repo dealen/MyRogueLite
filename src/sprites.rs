@@ -5,8 +5,9 @@
 
 use crate::gfx::{Rgb, Sprite};
 
-/// Size of one map tile in pixels.
-pub const TILE_PX: i32 = 4;
+/// Size of one map tile in pixels. The world is drawn at this zoom and
+/// the camera follows the player, so a bigger window shows more dungeon.
+pub const TILE_PX: i32 = 8;
 
 // -- Palette ----------------------------------------------------------------
 
@@ -17,18 +18,23 @@ pub const FLOOR_SPECK: Rgb = Rgb(34, 37, 52);
 pub const WALL: Rgb = Rgb(62, 66, 86);
 pub const WALL_TOP: Rgb = Rgb(104, 110, 142);
 pub const WALL_BOTTOM: Rgb = Rgb(33, 35, 47);
+pub const WALL_MORTAR: Rgb = Rgb(48, 52, 68);
 
 pub const FLASH: Rgb = Rgb(255, 255, 255);
 
 // Player colors (also matched in tests)
 pub const PLAYER_HAIR: Rgb = Rgb(236, 240, 255);
 pub const PLAYER_FACE: Rgb = Rgb(255, 205, 148);
+pub const PLAYER_EYE: Rgb = Rgb(35, 28, 40);
 pub const PLAYER_TUNIC: Rgb = Rgb(70, 160, 255);
+pub const PLAYER_TUNIC_SHADE: Rgb = Rgb(40, 100, 180);
+pub const PLAYER_BELT: Rgb = Rgb(140, 95, 55);
 pub const PLAYER_LEGS: Rgb = Rgb(40, 60, 110);
 
 // Monster colors
 pub const MONSTER_BODY: Rgb = Rgb(90, 200, 120);
 pub const MONSTER_EYES: Rgb = Rgb(255, 60, 60);
+pub const MONSTER_TEETH: Rgb = Rgb(240, 240, 240);
 
 // Gold colors
 pub const GOLD: Rgb = Rgb(255, 210, 60);
@@ -48,24 +54,32 @@ pub const SWORD_TRAIL: [Rgb; 5] = [
 
 // -- Sprites ----------------------------------------------------------------
 
-const PLAYER_PALETTE: [(char, Rgb); 4] = [
+const PLAYER_PALETTE: [(char, Rgb); 7] = [
     ('h', PLAYER_HAIR),
     ('f', PLAYER_FACE),
+    ('e', PLAYER_EYE),
     ('b', PLAYER_TUNIC),
+    ('B', PLAYER_TUNIC_SHADE),
+    ('n', PLAYER_BELT),
     ('l', PLAYER_LEGS),
 ];
 
-/// The player: a little knight. 4x5 pixels, legs overlap the tile below
-/// slightly so he looks like he is standing on the ground.
+/// The player: a little knight, 8x10 pixels. He overflows his 8x8 tile
+/// by one pixel top and bottom so he looks like he stands on the ground.
 /// This is the idle / standing frame.
 pub fn player_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            ".hh.",
-            ".ff.",
-            "bbbb",
-            ".bb.",
-            ".l.l",
+            "..hhhh..",
+            ".hhhhhh.",
+            ".hffffh.",
+            ".feffef.",
+            "..ffff..",
+            ".bbbbbb.",
+            "bbbbbbbb",
+            ".bBBBBb.",
+            ".bnnnnb.",
+            "..l..l..",
         ],
         &PLAYER_PALETTE,
     )
@@ -75,43 +89,58 @@ pub fn player_sprite() -> Sprite {
 pub fn player_walk_a() -> Sprite {
     Sprite::from_art(
         &[
-            ".hh.",
-            ".ff.",
-            "bbbb",
-            ".bb.",
-            "l..l",
+            "..hhhh..",
+            ".hhhhhh.",
+            ".hffffh.",
+            ".feffef.",
+            "..ffff..",
+            ".bbbbbb.",
+            "bbbbbbbb",
+            ".bBBBBb.",
+            ".bnnnnb.",
+            ".l....l.",
         ],
         &PLAYER_PALETTE,
     )
 }
 
-/// Passing frame of the walk cycle: legs together. Rendered one pixel
-/// higher than the contact frame to create a walking bob.
+/// Passing frame of the walk cycle: arms and legs together. Rendered
+/// two pixels higher than the contact frame to create a walking bob.
 pub fn player_walk_b() -> Sprite {
     Sprite::from_art(
         &[
-            ".hh.",
-            ".ff.",
-            "bbbb",
-            ".bb.",
-            ".ll.",
+            "..hhhh..",
+            ".hhhhhh.",
+            ".hffffh.",
+            ".feffef.",
+            "..ffff..",
+            ".bbbbbb.",
+            ".bbbbbb.",
+            ".bBBBBb.",
+            ".bnnnnb.",
+            "...ll...",
         ],
         &PLAYER_PALETTE,
     )
 }
 
-/// A goblin: horns, wide head, glowing red eyes.
+/// A goblin, 8x8 pixels: horns, wide head, glowing red eyes, teeth.
 pub fn monster_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            "g..g",
-            "gggg",
-            "grrg",
-            ".gg.",
+            "g......g",
+            ".gggggg.",
+            "gggggggg",
+            "grrggrrg",
+            "gggggggg",
+            ".gwwwwg.",
+            "..gggg..",
+            "..g..g..",
         ],
         &[
             ('g', MONSTER_BODY),
             ('r', MONSTER_EYES),
+            ('w', MONSTER_TEETH),
         ],
     )
 }
@@ -120,10 +149,14 @@ pub fn monster_sprite() -> Sprite {
 pub fn gold_sprite() -> Sprite {
     Sprite::from_art(
         &[
-            "....",
-            ".yy.",
-            "ywwy",
-            ".yy.",
+            "........",
+            "........",
+            "..yyyy..",
+            ".yyyyyy.",
+            "yyywyyyy",
+            ".yyyyyy.",
+            "..yyyy..",
+            "........",
         ],
         &[
             ('y', GOLD),
@@ -137,10 +170,14 @@ pub fn gold_sprite() -> Sprite {
 pub fn gold_sprite_dim() -> Sprite {
     Sprite::from_art(
         &[
-            "....",
-            ".yy.",
-            "yyyy",
-            ".yy.",
+            "........",
+            "........",
+            "..yyyy..",
+            ".yyyyyy.",
+            "yyyyyyyy",
+            ".yyyyyy.",
+            "..yyyy..",
+            "........",
         ],
         &[('y', GOLD)],
     )

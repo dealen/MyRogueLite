@@ -58,6 +58,8 @@ pub fn render(f: &mut Frame, game: &mut Game) {
 // -- World ------------------------------------------------------------------
 
 fn draw_map(canvas: &mut Canvas, map: &Map) {
+    let cap = (TILE_PX / 4).max(1);
+    let t = TILE_PX as u32;
     for ty in 0..MAP_HEIGHT as i32 {
         for tx in 0..MAP_WIDTH as i32 {
             let px = tx * TILE_PX;
@@ -66,26 +68,33 @@ fn draw_map(canvas: &mut Canvas, map: &Map) {
                 Tile::Floor => {
                     let base = if (tx + ty) % 2 == 0 { FLOOR_A } else { FLOOR_B };
                     canvas.fill_rect(px, py, TILE_PX, TILE_PX, base);
-                    // Deterministic speckle so the floor has texture but
+                    // Deterministic speckles so the floor has texture but
                     // never flickers between frames.
                     let h = hash(tx, ty);
-                    if h % 5 == 0 {
+                    if h % 4 == 0 {
                         canvas.set(
-                            px + (h % 4) as i32,
-                            py + ((h / 4) % 4) as i32,
+                            px + (h % t) as i32,
+                            py + ((h / t) % t) as i32,
+                            FLOOR_SPECK,
+                        );
+                        canvas.set(
+                            px + ((h / 64) % t) as i32,
+                            py + ((h / 512) % t) as i32,
                             FLOOR_SPECK,
                         );
                     }
                 }
                 Tile::Wall => {
                     canvas.fill_rect(px, py, TILE_PX, TILE_PX, WALL);
+                    // Brick texture: a mortar line across the middle.
+                    canvas.fill_rect(px, py + TILE_PX / 2, TILE_PX, 1, WALL_MORTAR);
                     // Fake depth: lit cap where the wall faces open floor
                     // to the north, shadow where it meets floor to the south.
                     if map.get(tx as usize, (ty - 1) as usize) == Tile::Floor {
-                        canvas.fill_rect(px, py, TILE_PX, 1, WALL_TOP);
+                        canvas.fill_rect(px, py, TILE_PX, cap, WALL_TOP);
                     }
                     if map.get(tx as usize, (ty + 1) as usize) == Tile::Floor {
-                        canvas.fill_rect(px, py + TILE_PX - 1, TILE_PX, 1, WALL_BOTTOM);
+                        canvas.fill_rect(px, py + TILE_PX - cap, TILE_PX, cap, WALL_BOTTOM);
                     }
                 }
             }
@@ -121,7 +130,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         let (mut ox, mut oy) = (0, 0);
         if m.attack_anim > 0.0 {
             let t = 1.0 - m.attack_anim / MONSTER_LUNGE_TIME;
-            let lunge = (t * std::f64::consts::PI).sin() * 2.0;
+            let lunge = (t * std::f64::consts::PI).sin() * (TILE_PX as f64 * 0.4);
             let dx = game.player.x - m.x;
             let dy = game.player.y - m.y;
             let len = (dx * dx + dy * dy).sqrt();
@@ -132,7 +141,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         }
         // Hop while moving.
         if m.moving && (m.walk_phase % 2.0) >= 1.0 {
-            oy -= 1;
+            oy -= 2;
         }
         blit_centered(canvas, &monster, m.x, m.y, ox, oy, tint);
     }
@@ -140,11 +149,11 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
         let p = &game.player;
         let tint = if p.flash > 0.0 { Some(FLASH) } else { None };
         let (sprite, bob) = if p.moving {
-            // Two-frame walk cycle; the passing frame bobs up one pixel.
+            // Two-frame walk cycle; the passing frame bobs up two pixels.
             if (p.walk_phase % 2.0) < 1.0 {
                 (&player_walk_a, 0)
             } else {
-                (&player_walk_b, -1)
+                (&player_walk_b, -2)
             }
         } else {
             // Idle: gentle breathing bob on a slow cycle.
@@ -158,6 +167,7 @@ fn draw_entities(canvas: &mut Canvas, game: &Game) {
 
 /// Draw the player's sword swing: a blade sweeping in an arc around the
 /// locked swing direction, with a fading slash trail behind it.
+/// All distances scale with TILE_PX so the sword matches the zoom level.
 fn draw_sword_swing(canvas: &mut Canvas, p: &Entity) {
     if p.attack_anim <= 0.0 {
         return;
@@ -169,24 +179,34 @@ fn draw_sword_swing(canvas: &mut Canvas, p: &Entity) {
 
     let cx = p.x * TILE_PX as f64;
     let cy = p.y * TILE_PX as f64;
+    let (cos, sin) = (angle.cos(), angle.sin());
 
-    // Slash trail: fading arc pixels behind the blade.
+    let hilt_r = TILE_PX as f64 * 0.5;
+    let blade_start = TILE_PX as f64 * 0.625;
+    let blade_end = TILE_PX as f64 * 1.5;
+
+    // Slash trail: fading arc pixels behind the blade tip.
     for (k, color) in SWORD_TRAIL.iter().enumerate() {
-        let a = angle - (k as f64 + 1.0) * 0.16;
-        let px = (cx + a.cos() * 6.0).round() as i32;
-        let py = (cy + a.sin() * 6.0).round() as i32;
+        let a = angle - (k as f64 + 1.0) * 0.14;
+        let px = (cx + a.cos() * blade_end).round() as i32;
+        let py = (cy + a.sin() * blade_end).round() as i32;
         canvas.set(px, py, *color);
     }
-    // Blade: a short line pointing along the swing angle.
-    for r in 2..=6 {
-        let px = (cx + angle.cos() * r as f64).round() as i32;
-        let py = (cy + angle.sin() * r as f64).round() as i32;
-        canvas.set(px, py, BLADE);
+    // Blade: a two-pixel-thick line along the swing angle.
+    let mut r = blade_start;
+    while r <= blade_end {
+        let bx = cx + cos * r;
+        let by = cy + sin * r;
+        canvas.set(bx.round() as i32, by.round() as i32, BLADE);
+        canvas.set((bx - sin).round() as i32, (by + cos).round() as i32, BLADE);
+        r += 1.0;
     }
-    // Hilt, one pixel out from the player's center.
-    let hx = (cx + angle.cos()).round() as i32;
-    let hy = (cy + angle.sin()).round() as i32;
-    canvas.set(hx, hy, HILT);
+    // Hilt, at the base of the blade.
+    canvas.set(
+        (cx + cos * hilt_r).round() as i32,
+        (cy + sin * hilt_r).round() as i32,
+        HILT,
+    );
 }
 
 /// Blit a sprite centered on a position given in tile coordinates,
@@ -455,10 +475,11 @@ mod tests {
 
         let cx = (game.player.x * TILE_PX as f64).round() as i32;
         let cy = (game.player.y * TILE_PX as f64).round() as i32;
-        // Player art row 0 is ".hh." -> hair pixel at offset (1, 0),
-        // sprite top-left is (cx - 2, cy - 2) for a 4x5 sprite.
-        assert_eq!(canvas.get(cx - 2 + 1, cy - 2), PLAYER_HAIR);
-        assert_eq!(canvas.get(cx - 2 + 1, cy - 2 + 1), PLAYER_FACE);
+        // Player art row 0 is "..hhhh.." -> first hair pixel at offset
+        // (2, 0); the 8x10 sprite's top-left is (cx - 4, cy - 5).
+        assert_eq!(canvas.get(cx - 4 + 2, cy - 5), PLAYER_HAIR);
+        // Row 2 is ".hffffh." -> face pixel at offset (2, 2).
+        assert_eq!(canvas.get(cx - 4 + 2, cy - 5 + 2), PLAYER_FACE);
     }
 
     /// Renders the whole world canvas as text so the pixel art can be
@@ -474,9 +495,10 @@ mod tests {
         draw_entities(&mut canvas, &game);
 
         let mut out = String::new();
-        for y in 0..canvas.h {
+        // Downsample by 2 so the preview stays a readable size at high zoom.
+        for y in (0..canvas.h).step_by(2) {
             let mut row = String::new();
-            for x in 0..canvas.w {
+            for x in (0..canvas.w).step_by(2) {
                 row.push(pixel_char(canvas.get(x, y)));
             }
             out.push_str(&row);
@@ -500,13 +522,14 @@ mod tests {
             return char::from(b'1' + i as u8);
         }
         match c {
-            WALL => '#',
+            WALL | WALL_MORTAR => '#',
             WALL_TOP => '=',
             WALL_BOTTOM => 'v',
             FLOOR_A | FLOOR_B => ' ',
             FLOOR_SPECK => '.',
-            PLAYER_HAIR | PLAYER_FACE | PLAYER_TUNIC | PLAYER_LEGS => 'P',
-            MONSTER_BODY | MONSTER_EYES => 'M',
+            PLAYER_HAIR | PLAYER_FACE | PLAYER_EYE | PLAYER_TUNIC
+            | PLAYER_TUNIC_SHADE | PLAYER_BELT | PLAYER_LEGS => 'P',
+            MONSTER_BODY | MONSTER_EYES | MONSTER_TEETH => 'M',
             GOLD | GOLD_SPARKLE => 'G',
             Rgb::BLACK => '!',
             _ => '?',
@@ -597,9 +620,9 @@ mod tests {
             draw_entities(&mut canvas, &game);
 
             println!("\n--- swing t={t:.2} (B=blade H=hilt 1-5=trail) ---");
-            for y in (cy - 8)..(cy + 8) {
+            for y in (cy - 14)..(cy + 14) {
                 let mut row = String::new();
-                for x in (cx - 6)..(cx + 14) {
+                for x in (cx - 10)..(cx + 22) {
                     row.push(pixel_char(canvas.get(x, y)));
                 }
                 println!("{row}");

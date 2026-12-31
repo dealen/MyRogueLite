@@ -64,8 +64,9 @@ twice as tall as they are wide, the pixels come out roughly square — so
 sprites look like real pixel art and sub-tile movement is actually visible
 at 60 FPS.
 
-- One map tile = 4x4 pixels; sprites are hand-drawn 4x4/4x5 pixel art
-  defined as ASCII art + color palettes in `src/sprites.rs`
+- One map tile = 8x8 pixels; the knight is 8x10 and goblins are 8x8,
+  hand-drawn as ASCII art + color palettes in `src/sprites.rs`.
+  The camera follows you, so maximize your window to see more dungeon.
 - Fixed-timestep game loop (60 Hz) with an accumulator, so game speed is
   independent of frame rate
 - Input uses raw key press/release tracking (kitty keyboard protocol)

@@ -19,7 +19,10 @@ pub const MONSTER_ATTACK_RANGE: f64 = 1.1;
 pub const MONSTER_ATTACK_DAMAGE: u32 = 10;
 pub const MONSTER_ATTACK_COOLDOWN: f64 = 1.0;
 
-pub const MONSTER_AGGRO_RANGE: f64 = 8.0;
+/// How close the player must be (in tiles) for a monster to notice him.
+/// Kept moderate so monsters generally aggro on-screen at the current
+/// zoom level.
+pub const MONSTER_AGGRO_RANGE: f64 = 6.0;
 
 /// Duration of the white hit-flash effect, in seconds.
 pub const HIT_FLASH_TIME: f64 = 0.15;
