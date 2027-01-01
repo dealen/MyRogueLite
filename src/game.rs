@@ -10,6 +10,11 @@ use crate::entity::*;
 use crate::input::{Action, InputState};
 use crate::map::Map;
 
+/// Minimum seconds between processed actions. Held-key walking runs at
+/// this cadence regardless of the terminal's key-repeat rate, and repeat
+/// bursts are smoothed out instead of teleporting the player.
+const STEP_INTERVAL: f64 = 0.12;
+
 pub enum GameState {
     Playing,
     Won,
@@ -28,6 +33,8 @@ pub struct Game {
     pub message_timer: f64,
     pub kills: u32,
     pub turns: u32,
+    /// Seconds until the next queued action may be processed.
+    pub action_timer: f64,
     /// Camera top-left corner, in pixel coordinates.
     pub cam_x: f64,
     pub cam_y: f64,
@@ -73,6 +80,7 @@ impl Game {
             message_timer: 5.0,
             kills: 0,
             turns: 0,
+            action_timer: 0.0,
             cam_x: 0.0,
             cam_y: 0.0,
             cam_ready: false,
@@ -98,14 +106,19 @@ impl Game {
             item.anim_time += dt_secs;
         }
 
+        // Process at most one queued action per step interval, so walking
+        // speed is set by the game rather than the terminal's repeat rate.
+        // An idle timer stays at zero, so a fresh keypress is instant.
+        self.action_timer = (self.action_timer - dt_secs).max(0.0);
         if matches!(self.state, GameState::Playing) {
-            let actions = self.input.take_actions();
-            for action in actions {
-                if !matches!(self.state, GameState::Playing) {
-                    break;
+            if self.action_timer <= 0.0 {
+                if let Some(action) = self.input.pop_action() {
+                    self.action_timer = STEP_INTERVAL;
+                    self.player_turn(action);
                 }
-                self.player_turn(action);
             }
+        } else {
+            self.input.clear_actions();
         }
 
         self.update_visuals(dt_secs);
@@ -602,6 +615,41 @@ mod tests {
         step(&mut game, Action::Wait);
         assert_eq!(game.monsters[0].x, px + 2.0);
         assert_eq!(game.monsters[0].y, py + 1.0);
+    }
+
+    #[test]
+    fn queued_actions_are_throttled() {
+        let mut game = open_game();
+        // Keep a live, faraway monster so the game doesn't end after the
+        // first turn (an empty monster list counts as "all slain").
+        game.monsters
+            .push(Entity::monster(game.player.x + 20.0, game.player.y));
+        for _ in 0..5 {
+            game.input.push_for_test(Action::Wait);
+        }
+
+        game.update(FRAME_TIME);
+        assert_eq!(game.turns, 1, "the first action should be instant");
+
+        // 7 more frames ~= 0.117s < STEP_INTERVAL (0.12s): nothing new.
+        for _ in 0..7 {
+            game.update(FRAME_TIME);
+        }
+        assert_eq!(game.turns, 1, "actions should wait for the step interval");
+
+        // The 8th frame crosses the interval.
+        game.update(FRAME_TIME);
+        assert_eq!(game.turns, 2);
+    }
+
+    #[test]
+    fn fresh_keypress_after_idle_is_instant() {
+        let mut game = open_game();
+        for _ in 0..10 {
+            game.update(FRAME_TIME);
+        }
+        step(&mut game, Action::Wait);
+        assert_eq!(game.turns, 1, "an idle game should react on the next frame");
     }
 
     #[test]

@@ -22,7 +22,7 @@ bigger is better (100x30 or more recommended).
 
 | Key | Action |
 |-----|--------|
-| `WASD` / arrows / `hjkl` | Step one tile (hold to keep walking) |
+| `WASD` / arrows / `hjkl` | Step one tile (hold to walk at a steady pace) |
 | `y` `u` `b` `n` | Step diagonally |
 | `Space` | Swing sword in the direction you're facing |
 | `.` or `5` | Wait one turn (let monsters approach) |
@@ -57,11 +57,14 @@ Gameplay is strictly turn-based, but the presentation is smooth:
 
 ## Input model
 
-Input is purely event-based: every key press queues exactly one action.
-There are no movement timers and no dependence on key-release events or
+Input is purely event-based: every key press queues one action, and
+actions are processed on a fixed cadence (~8 per second). Holding a
+direction therefore walks at a steady pace **regardless of the
+terminal's key-repeat rate**, and the queue is capped so extra repeats
+are discarded — releasing a key stops you within a step or two instead
+of draining a backlog. There is no dependence on key-release events or
 the kitty keyboard protocol, so controls behave **identically on every
-terminal** (GNOME Terminal, WezTerm, kitty, ...). Holding a direction
-keeps walking via the terminal's normal key repeat.
+terminal** (GNOME Terminal, WezTerm, kitty, ...).
 
 Set `MYROGUELITE_DEBUG_INPUT=1` to log raw key events to
 `myroguelite-input.log` for diagnosing terminal input issues.

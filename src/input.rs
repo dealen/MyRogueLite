@@ -9,7 +9,14 @@
 //! myroguelite-input.log in the current directory.
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::collections::VecDeque;
 use std::time::Duration;
+
+/// Maximum number of buffered actions. Held-key repeats beyond this are
+/// discarded: the game only needs "the key is still down" signals, not
+/// every repeat, and a capped queue means releasing a key stops you
+/// within a step or two instead of draining a long backlog.
+const MAX_QUEUED_ACTIONS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -23,7 +30,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct InputState {
-    actions: Vec<Action>,
+    actions: VecDeque<Action>,
     pub quit: bool,
 }
 
@@ -73,39 +80,65 @@ impl InputState {
         }
         match code {
             KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('w') => {
-                self.actions.push(Action::Step(0, -1))
+                self.push(Action::Step(0, -1))
             }
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('s') => {
-                self.actions.push(Action::Step(0, 1))
+                self.push(Action::Step(0, 1))
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('a') => {
-                self.actions.push(Action::Step(-1, 0))
+                self.push(Action::Step(-1, 0))
             }
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('d') => {
-                self.actions.push(Action::Step(1, 0))
+                self.push(Action::Step(1, 0))
             }
-            KeyCode::Char('y') => self.actions.push(Action::Step(-1, -1)),
-            KeyCode::Char('u') => self.actions.push(Action::Step(1, -1)),
-            KeyCode::Char('b') => self.actions.push(Action::Step(-1, 1)),
-            KeyCode::Char('n') => self.actions.push(Action::Step(1, 1)),
+            KeyCode::Char('y') => self.push(Action::Step(-1, -1)),
+            KeyCode::Char('u') => self.push(Action::Step(1, -1)),
+            KeyCode::Char('b') => self.push(Action::Step(-1, 1)),
+            KeyCode::Char('n') => self.push(Action::Step(1, 1)),
             KeyCode::Char(' ') if modifiers.contains(KeyModifiers::NONE) => {
-                self.actions.push(Action::Attack)
+                self.push(Action::Attack)
             }
-            KeyCode::Char('.') | KeyCode::Char('5') => self.actions.push(Action::Wait),
+            KeyCode::Char('.') | KeyCode::Char('5') => self.push(Action::Wait),
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             _ => {}
         }
     }
 
-    /// Drain the queued actions. Called once per frame by the game.
-    pub fn take_actions(&mut self) -> Vec<Action> {
-        std::mem::take(&mut self.actions)
+    /// Queue an action, dropping it if the backlog is full.
+    fn push(&mut self, action: Action) {
+        if self.actions.len() < MAX_QUEUED_ACTIONS {
+            self.actions.push_back(action);
+        }
+    }
+
+    /// Pop the oldest queued action, if any. The game calls this at most
+    /// once per step interval to keep walking speed independent of the
+    /// terminal's key-repeat rate.
+    pub fn pop_action(&mut self) -> Option<Action> {
+        self.actions.pop_front()
+    }
+
+    /// Drop all queued actions (used when the game ends).
+    pub fn clear_actions(&mut self) {
+        self.actions.clear();
     }
 
     /// Test helper: queue an action directly.
     #[cfg(test)]
     pub fn push_for_test(&mut self, action: Action) {
-        self.actions.push(action);
+        self.push(action);
+    }
+
+    /// Test helper: number of queued actions.
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.actions.len()
+    }
+
+    /// Test helper: drain the queue into a Vec.
+    #[cfg(test)]
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        self.actions.drain(..).collect()
     }
 }
 
@@ -138,20 +171,33 @@ mod tests {
         let mut input = InputState::default();
         input.handle_key(KeyCode::Char(' '), KeyEventKind::Press, KeyModifiers::NONE);
         input.handle_key(KeyCode::Char('.'), KeyEventKind::Press, KeyModifiers::NONE);
+        assert_eq!(
+            input.take_actions(),
+            vec![Action::Attack, Action::Wait]
+        );
+
         input.handle_key(KeyCode::Char('y'), KeyEventKind::Press, KeyModifiers::NONE);
         input.handle_key(KeyCode::Char('n'), KeyEventKind::Press, KeyModifiers::NONE);
         assert_eq!(
             input.take_actions(),
-            vec![
-                Action::Attack,
-                Action::Wait,
-                Action::Step(-1, -1),
-                Action::Step(1, 1),
-            ]
+            vec![Action::Step(-1, -1), Action::Step(1, 1)]
         );
 
         input.handle_key(KeyCode::Char('q'), KeyEventKind::Press, KeyModifiers::NONE);
         assert!(input.quit);
+    }
+
+    #[test]
+    fn queue_is_capped_so_repeats_cannot_backlog() {
+        let mut input = InputState::default();
+        for _ in 0..10 {
+            input.handle_key(KeyCode::Char('w'), KeyEventKind::Repeat, KeyModifiers::NONE);
+        }
+        assert_eq!(
+            input.queued(),
+            MAX_QUEUED_ACTIONS,
+            "repeats beyond the cap should be discarded"
+        );
     }
 
     #[test]

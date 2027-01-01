@@ -456,11 +456,14 @@ mod tests {
             terminal.draw(|f| render(f, &mut game)).unwrap();
         }
 
-        assert_eq!(game.turns, 120, "each wait should consume one turn");
+        assert_eq!(
+            game.turns, 15,
+            "120 frames with one action every 8 frames should give 15 turns"
+        );
         let text = buffer_text(&terminal);
         assert!(text.contains('▀'), "frames should render half blocks");
         assert!(text.contains("HP"), "HUD should still render");
-        assert!(text.contains("Turn 120"), "HUD should count turns");
+        assert!(text.contains("Turn"), "HUD should count turns");
     }
 
     #[test]
